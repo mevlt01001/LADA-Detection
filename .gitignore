@@ -11,3 +11,5 @@ average_precision/
 *.pdf
 train_head.py
 .vscode/
+dataset/
+runs/

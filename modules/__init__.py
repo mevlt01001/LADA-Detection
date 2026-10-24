@@ -8,7 +8,13 @@ from .backbone import Body, HybridBody
 from .detection_head import Head
 from .dfl_layer import DFL
 from .postprocess import Postprocess
-from .trainer import LADATrainer
+from .assigner import LADAAssigner
+from .ultralytics_trainer import LADADetectionTrainer, enable_lada
+
+try:
+    from .trainer import LADATrainer
+except ImportError:
+    LADATrainer = None
 
 __all__ = [
     "UltrlyticsModel",
@@ -25,5 +31,8 @@ __all__ = [
     "Head",
     "DFL",
     "Postprocess",
+    "LADAAssigner",
+    "LADADetectionTrainer",
+    "enable_lada",
     "LADATrainer"
 ]

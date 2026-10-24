@@ -155,4 +155,37 @@ model = LADAModel(
 model.train(data_yaml="/home/neuron/Downloads/VOC2012/data.yaml", epoch=100, batch=24, debug=True) # debug parameter, used to visualize LADA assignment.
 ```
 
+### Train with Ultralytics (recommended)
+
+Training runs inside the standard Ultralytics trainer; only the anchor assignment is replaced by LADA.
+Output weights are ordinary Ultralytics checkpoints (`best.pt` / `last.pt`), so `predict`, `val` and `export` work as usual.
+Single YOLO models only (no model fusion, no RT-DETR). Standard Ultralytics `data.yaml` (`images/train`, `labels/train`) works as is.
+
+```python
+from ultralytics import YOLO
+from modules.ultralytics_trainer import LADADetectionTrainer
+
+model = YOLO("yolo11n.pt")
+model.train(data="dataset.yaml", epochs=100, batch=24, imgsz=640, trainer=LADADetectionTrainer)
+model.predict("image.jpg")
+
+# trained weights are plain Ultralytics checkpoints
+model = YOLO("runs/detect/train/weights/best.pt")
+model.predict("image.jpg")
+model.export(format="onnx")
+```
+
+`trainer=` is Ultralytics' own extension point. Alternatively, attach LADA to the `YOLO` object once and call `train` without extra arguments:
+
+```python
+from modules.ultralytics_trainer import enable_lada
+
+model = enable_lada(YOLO("yolo11n.pt"))
+model.train(data="dataset.yaml", epochs=100, batch=24, imgsz=640)
+```
+
+> `model.trainer = ...` has no effect: `YOLO.train()` re-creates `model.trainer` on every call.
+> `enable_lada` uses a callback, which is not carried to DDP (multi-GPU) subprocesses; use `trainer=` there.
+
+
 
