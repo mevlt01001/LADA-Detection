@@ -112,7 +112,30 @@ class LADAAssigner(torch.nn.Module):
     @torch.no_grad()
     def stages(self, pd_scores, pd_bboxes, anc_points, gt_labels, gt_bboxes, mask_gt):
         """Boolean (B, G, A) masks of every stage: {"c1", "c2", "c3", "final"} and the CLA cost (inf outside C1)."""
-        return self._assign(pd_scores, pd_bboxes, anc_points, gt_labels, gt_bboxes, mask_gt)[5]
+        B, A = pd_scores.shape[:2]
+        G = gt_bboxes.shape[1]
+        b, g, a, cla, masks = self._assign(pd_scores, pd_bboxes, anc_points, gt_labels, gt_bboxes, mask_gt)[5]
+        out = {}
+        for k, m in masks.items():
+            out[k] = torch.zeros((B, G, A), dtype=torch.bool, device=pd_scores.device)
+            out[k][b[m], g[m], a[m]] = True
+        out["cost"] = torch.full((B, G, A), float("inf"), device=pd_scores.device)
+        out["cost"][b, g, a] = cla
+        return out
+
+    @staticmethod
+    def _rank(group: torch.Tensor, value: torch.Tensor):
+        """Rank (0 = lowest value) of every element inside its group."""
+        if group.numel() == 0:
+            return group.clone()
+        order = value.argsort()
+        order = order[group[order].argsort(stable=True)]
+        g = group[order]
+        n = torch.arange(len(g), device=g.device)
+        start = torch.where(torch.cat([g.new_ones(1, dtype=torch.bool), g[1:] != g[:-1]]), n, torch.zeros_like(n))
+        rank = torch.empty_like(n)
+        rank[order] = n - start.cummax(0).values
+        return rank
 
     def _assign(self, pd_scores, pd_bboxes, anc_points, gt_labels, gt_bboxes, mask_gt):
         B, A, _ = pd_scores.shape
@@ -125,17 +148,20 @@ class LADAAssigner(torch.nn.Module):
         bounds, stride_a = self._levels(anc_points)
         ax, ay = anc_points[:, 0], anc_points[:, 1]
 
-        # C1: inside the gt (tiny sides enlarged to one stride) and inside the EPCP center region
+        # C1: inside the gt (tiny sides enlarged to one stride) and inside the EPCP center region, level by level
         x1, y1, x2, y2 = gt_bboxes.unbind(-1)                                     # [B,G]
-        cx, cy = ((x1 + x2) / 2).unsqueeze(-1), ((y1 + y2) / 2).unsqueeze(-1)       # [B,G,1]
-        w, h = (x2 - x1).clamp(min=eps).unsqueeze(-1), (y2 - y1).clamp(min=eps).unsqueeze(-1)
+        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+        w, h = (x2 - x1).clamp(min=eps), (y2 - y1).clamp(min=eps)
         short = torch.minimum(w, h)
-        dx, dy = (ax - cx).abs(), (ay - cy).abs()                                   # [B,G,A]
-        cand = (dx < torch.maximum(w, stride_a) / 2) & (dy < torch.maximum(h, stride_a) / 2)
-        cand &= (dx < self.r * stride_a * w / short) & (dy < self.r * stride_a * h / short)
-        cand &= valid.unsqueeze(-1)
-        del dx, dy
-        b, g, a = cand.nonzero(as_tuple=True)                                       # candidate pairs [N]
+        pairs = []
+        for s, e, st in bounds:
+            hx = torch.minimum(w.clamp(min=st) / 2, self.r * st * w / short).unsqueeze(-1)  # [B,G,1]
+            hy = torch.minimum(h.clamp(min=st) / 2, self.r * st * h / short).unsqueeze(-1)
+            inside = ((ax[s:e] - cx.unsqueeze(-1)).abs() < hx) & ((ay[s:e] - cy.unsqueeze(-1)).abs() < hy)
+            inside &= valid.unsqueeze(-1)
+            bl, gl, al = inside.nonzero(as_tuple=True)
+            pairs.append((bl, gl, al + s))
+        b, g, a = (torch.cat(x) for x in zip(*pairs))                             # candidate pairs [N]
 
         # Preliminary matching: anchor box of anchor_scale * stride, max IoU gt owns the anchor, IoU >= iou_thr
         half = (self.anchor_scale * stride_a[a] / 2).unsqueeze(-1)
@@ -152,7 +178,7 @@ class LADAAssigner(torch.nn.Module):
         n_keep = torch.zeros(B * G, device=device).index_add_(0, gkey, keep.float())
         n_owned = torch.zeros(B * G, device=device).index_add_(0, gkey, owned.float())
         sel = torch.where(n_keep[gkey] > 0, keep, torch.where(n_owned[gkey] > 0, owned, torch.ones_like(owned)))
-        b, g, a = b[sel], g[sel], a[sel]
+        b, g, a, gkey = b[sel], g[sel], a[sel], gkey[sel]
 
         # CLA of the C1 pairs
         p = pd_scores.clamp(eps, 1 - eps)
@@ -163,37 +189,36 @@ class LADAAssigner(torch.nn.Module):
         l_cls = neg_sum[b, a] - neg[b, a, c] - self.alpha * (1 - pc).pow(self.gamma) * pc.log()
         del p, neg
         giou = bbox_iou(pd_bboxes[b, a], gt_bboxes[b, g], xywh=False, GIoU=True).view(-1)
-        gw, gh = w.view(B, G)[b, g], h.view(B, G)[b, g]
-        dev = 2 * (ax[a] - cx.view(B, G)[b, g]).abs() / gw + 2 * (ay[a] - cy.view(B, G)[b, g]).abs() / gh
+        dev = 2 * (ax[a] - cx[b, g]).abs() / w[b, g] + 2 * (ay[a] - cy[b, g]).abs() / h[b, g]
         cla = l_cls + self.reg_weight * (1 - giou) + self.dev_weight * (dev - 1).clamp(min=0)
-
-        inf = float("inf")
-        cost = torch.full((B, G, A), inf, device=device)
-        cost[b, g, a] = cla
-        c1 = torch.isfinite(cost)
+        c1 = torch.ones_like(cla, dtype=torch.bool)
 
         # C2: lowest CLA per level
-        c2 = torch.zeros_like(c1)
-        for s, e, _ in bounds:
-            top = cost[..., s:e].topk(min(self.c2k, e - s), dim=-1, largest=False).indices + s
-            c2.scatter_(-1, top, True)
-        c2 &= c1
-        cost2 = torch.where(c2, cost, torch.full_like(cost, inf))
-
-        # C3: lowest CLA over all levels
-        top = cost2.topk(min(self.c3k, A), dim=-1, largest=False).indices
-        c3 = torch.zeros_like(c1).scatter_(-1, top, True) & c2
-
+        level = torch.bucketize(a, torch.tensor([e for _, e, _ in bounds], device=device), right=True)
+        c2 = self._rank(gkey * len(bounds) + level, cla) < self.c2k
+        # C3: lowest CLA of C2 over all levels
+        i2 = c2.nonzero().view(-1)
+        c3 = torch.zeros_like(c2)
+        c3[i2] = self._rank(gkey[i2], cla[i2]) < self.c3k
         # DLT: below the mean CLA of C3 (the best one always kept)
-        cost3 = torch.where(c3, cost, torch.zeros_like(cost))
-        mean = cost3.sum(-1, keepdim=True) / c3.sum(-1, keepdim=True).clamp(min=1)
-        low = torch.where(c3, cost, torch.full_like(cost, inf)).amin(-1, keepdim=True)
-        final = c3 & ((cost < mean) | (cost <= low))                               # [B,G,A]
+        i3 = c3.nonzero().view(-1)
+        k3, v3 = gkey[i3], cla[i3]
+        n3 = torch.zeros(B * G, device=device).index_add_(0, k3, torch.ones_like(v3))
+        mean = torch.zeros(B * G, device=device).index_add_(0, k3, v3) / n3.clamp(min=1)
+        low = torch.full((B * G,), float("inf"), device=device).scatter_reduce(0, k3, v3, "amin")
+        final = torch.zeros_like(c3)
+        final[i3] = (v3 < mean[k3]) | (v3 <= low[k3])
 
         # an anchor positive for several gts (only possible for fallback gts) takes the lowest CLA one
-        cost_f = torch.where(final, cost, torch.full_like(cost, inf))
-        target_gt_idx = cost_f.argmin(1)                                            # [B,A]
-        fg_mask = final.any(1)
+        f = final.nonzero().view(-1)
+        fkey = b[f] * A + a[f]
+        fbest = torch.full((B * A,), float("inf"), device=device).scatter_reduce(0, fkey, cla[f], "amin")
+        f = f[cla[f] <= fbest[fkey]]
+        target_gt_idx = torch.zeros(B * A, dtype=torch.long, device=device)
+        target_gt_idx[b[f] * A + a[f]] = g[f]
+        fg_mask = torch.zeros(B * A, dtype=torch.bool, device=device)
+        fg_mask[b[f] * A + a[f]] = True
+        target_gt_idx, fg_mask = target_gt_idx.view(B, A), fg_mask.view(B, A)
         target_labels = labels.gather(1, target_gt_idx)
         target_bboxes = gt_bboxes.gather(1, target_gt_idx.unsqueeze(-1).expand(-1, -1, 4))
 
@@ -203,5 +228,5 @@ class LADAAssigner(torch.nn.Module):
             scale[fg_mask] = q
         target_scores = torch.nn.functional.one_hot(target_labels, self.nc).float() * scale.unsqueeze(-1)
         target_labels = torch.where(fg_mask, target_labels, torch.full_like(target_labels, self.nc))
-        stages = {"c1": c1, "c2": c2, "c3": c3, "final": final, "cost": cost}
-        return target_labels, target_bboxes, target_scores, fg_mask, target_gt_idx, stages
+        pairs = (b, g, a, cla, {"c1": c1, "c2": c2, "c3": c3, "final": final})
+        return target_labels, target_bboxes, target_scores, fg_mask, target_gt_idx, pairs
