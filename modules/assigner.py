@@ -38,6 +38,9 @@ class LADAAssigner(torch.nn.Module):
         self.eps = eps
         self._level_cache = {}
 
+    def extra_repr(self):
+        return f"c2k={self.c2k}, c3k={self.c3k}, soft_target={self.soft_target}"
+
     def _levels(self, anc_points: torch.Tensor):
         """Returns per-level (start, end) anchor index and per-anchor stride. Anchors are ordered level by level."""
         key = (anc_points.shape[0], anc_points.device)
