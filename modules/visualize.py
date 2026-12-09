@@ -1,0 +1,120 @@
+"""
+Draws the LADA stages (C1 -> C2 -> C3 -> final positives) of one image, one row per pyramid level.
+
+    python -m modules.visualize --weights yolo11n.pt --image img.jpg --out lada.png
+
+The labels are read from the YOLO txt next to the image (`images/x.jpg` -> `labels/x.txt`) unless `--label` is given.
+"""
+import argparse
+from pathlib import Path
+
+import cv2
+import numpy as np
+import torch
+from ultralytics import YOLO
+from ultralytics.cfg import get_cfg
+from ultralytics.data.utils import img2label_paths
+
+from .ultralytics_trainer import apply_lada
+
+STAGES = ("c1", "c2", "c3", "final")
+TITLES = ("C1 (EPCP)", "C2 (top-k per level)", "C3 (top-m)", "Final (DLT)")
+
+
+def letterbox(img, size):
+    h, w = img.shape[:2]
+    s = size / max(h, w)
+    nh, nw = round(h * s), round(w * s)
+    top, left = (size - nh) // 2, (size - nw) // 2
+    out = np.full((size, size, 3), 114, np.uint8)
+    out[top:top + nh, left:left + nw] = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_LINEAR)
+    return out, s, left, top
+
+
+def read_labels(path, w, h, s, left, top, size):
+    """YOLO txt (cls cx cy w h, normalized to the original image) -> cls [N], normalized cxcywh on the letterbox."""
+    rows = np.loadtxt(path, ndmin=2, dtype=np.float32) if Path(path).exists() else np.zeros((0, 5), np.float32)
+    rows = rows[:, :5].reshape(-1, 5)
+    boxes = rows[:, 1:].copy()
+    boxes[:, [0, 2]] *= w * s / size
+    boxes[:, [1, 3]] *= h * s / size
+    boxes[:, 0] += left / size
+    boxes[:, 1] += top / size
+    return torch.from_numpy(rows[:, 0]), torch.from_numpy(boxes)
+
+
+@torch.no_grad()
+def assignment_stages(weights, image, label=None, imgsz=640, **lada_kwargs):
+    """Returns (letterboxed BGR image, gt xyxy [G,4], anchors [A,2], per-anchor stride [A], stage masks [G,A])."""
+    yolo = YOLO(weights)
+    model = yolo.model.float()
+    model.args = get_cfg(overrides={"imgsz": imgsz})
+    apply_lada(model, verbose=False, **lada_kwargs)
+    assigner = model.criterion.assigner
+    model.train()
+    for m in model.modules():  # raw head outputs, but running BN statistics
+        if isinstance(m, torch.nn.modules.batchnorm._BatchNorm):
+            m.eval()
+
+    img0 = cv2.imread(str(image))
+    if img0 is None:
+        raise FileNotFoundError(image)
+    img, s, left, top = letterbox(img0, imgsz)
+    label = label or img2label_paths([str(image)])[0]
+    cls, boxes = read_labels(label, img0.shape[1], img0.shape[0], s, left, top, imgsz)
+    x = torch.from_numpy(img[..., ::-1].copy()).permute(2, 0, 1).float().unsqueeze(0) / 255
+    device = next(model.parameters()).device
+    batch = {"img": x.to(device), "batch_idx": torch.zeros(len(cls), device=device),
+             "cls": cls.view(-1, 1).to(device), "bboxes": boxes.to(device)}
+
+    captured = {}
+    hook = assigner.register_forward_pre_hook(lambda m, args: captured.setdefault("args", args))
+    try:
+        model.loss(batch)
+    finally:
+        hook.remove()
+    pd_scores, pd_bboxes, anc, gt_labels, gt_bboxes, mask_gt = captured["args"][:6]
+    stages = assigner.stages(pd_scores, pd_bboxes, anc, gt_labels, gt_bboxes, mask_gt)
+    _, stride_a = assigner._levels(anc.float())
+    return img, gt_bboxes[0].cpu(), anc.cpu(), stride_a.cpu(), {k: stages[k][0].cpu() for k in STAGES}
+
+
+def draw(img, gt, anc, stride_a, stages, cell=480):
+    colors = [tuple(int(c) for c in np.random.default_rng(i).integers(64, 256, 3)) for i in range(len(gt))]
+    levels = sorted(set(stride_a.tolist()))
+    rows = []
+    for st in levels:
+        row = []
+        for key, title in zip(STAGES, TITLES):
+            canvas = img.copy()
+            for g, box in enumerate(gt.tolist()):
+                cv2.rectangle(canvas, tuple(map(int, box[:2])), tuple(map(int, box[2:])), colors[g], 2)
+            mask = stages[key] & (stride_a == st)
+            for g, a in mask.nonzero().tolist():
+                cv2.circle(canvas, tuple(map(int, anc[a].tolist())), max(2, int(st) // 6), colors[g], -1)
+            canvas = cv2.resize(canvas, (cell, cell))
+            n = int(mask.sum())
+            cv2.putText(canvas, f"{title} | stride {int(st)} | {n}", (8, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
+                        (0, 0, 0), 3)
+            cv2.putText(canvas, f"{title} | stride {int(st)} | {n}", (8, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
+                        (255, 255, 255), 1)
+            row.append(canvas)
+        rows.append(np.concatenate(row, 1))
+    return np.concatenate(rows, 0)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--weights", default="yolo11n.pt")
+    p.add_argument("--image", required=True)
+    p.add_argument("--label", default=None)
+    p.add_argument("--imgsz", type=int, default=640)
+    p.add_argument("--out", default="lada_assignment.png")
+    a = p.parse_args()
+    out = draw(*assignment_stages(a.weights, a.image, a.label, a.imgsz))
+    cv2.imwrite(a.out, out)
+    print(f"saved {a.out}")
+
+
+if __name__ == "__main__":
+    main()
