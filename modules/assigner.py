@@ -28,7 +28,8 @@ class LADAAssigner(torch.nn.Module):
         nc (int): number of classes
         c2k (int): k, candidates kept per level
         c3k (int): m, candidates kept over all levels
-        soft_target (bool): True: class target = IoU(pred, gt), False: 1.0
+        soft_target (bool | str): True: class target = IoU(pred, gt), False: 1.0, "align": TAL's normalized
+            alignment metric (s^0.5 * u^6 scaled so a gt's best positive gets its best CIoU)
         r (float): EPCP radius in strides
         anchor_scale (float): side of the preliminary anchor box in strides
         iou_thr (float): preliminary matching IoU threshold
@@ -50,6 +51,7 @@ class LADAAssigner(torch.nn.Module):
         self.anchor_scale = anchor_scale
         self.iou_thr = iou_thr
         self.min_size = min_size
+        assert soft_target in {True, False, "iou", "align"}, soft_target
         assert match in {"iou", "cla"}, match
         self.match = match
         self.reg_weight = reg_weight
@@ -193,7 +195,8 @@ class LADAAssigner(torch.nn.Module):
         neg_sum = neg.sum(-1)                                                       # [B,A]
         c = labels[b, g]
         pc = p[b, a, c]
-        l_cls = neg_sum[b, a] - neg[b, a, c] - self.alpha * (1 - pc).pow(self.gamma) * pc.log()
+        p_c = pc
+        l_cls =neg_sum[b, a] - neg[b, a, c] - self.alpha * (1 - pc).pow(self.gamma) * pc.log()
         del p, neg
         giou = bbox_iou(pd_bboxes[b, a], gt_bboxes[b, g], xywh=False, GIoU=True).view(-1)
         dev = 2 * (ax[a] - cx[b, g]).abs() / w[b, g] + 2 * (ay[a] - cy[b, g]).abs() / h[b, g]
@@ -229,10 +232,19 @@ class LADAAssigner(torch.nn.Module):
         target_labels = labels.gather(1, target_gt_idx)
         target_bboxes = gt_bboxes.gather(1, target_gt_idx.unsqueeze(-1).expand(-1, -1, 4))
 
-        scale = fg_mask.float()
-        if self.soft_target and fg_mask.any():
-            q = bbox_iou(pd_bboxes[fg_mask], target_bboxes[fg_mask], xywh=False).view(-1).clamp(min=0)
-            scale[fg_mask] = q
+        scale = fg_mask.float().view(-1)
+        if self.soft_target and f.numel():
+            if self.soft_target == "align":  # TAL target: s^0.5 * u^6, rescaled per gt so the best one gets its IoU
+                u = bbox_iou(pd_bboxes[b[f], a[f]], gt_bboxes[b[f], g[f]], xywh=False, CIoU=True).view(-1).clamp(min=0)
+                q = p_c[f].pow(0.5) * u.pow(6)
+                k = gkey[f]
+                qmax = torch.zeros(B * G, device=device).scatter_reduce(0, k, q, "amax")
+                umax = torch.zeros(B * G, device=device).scatter_reduce(0, k, u, "amax")
+                q = q * umax[k] / (qmax[k] + eps)
+            else:
+                q = bbox_iou(pd_bboxes[b[f], a[f]], gt_bboxes[b[f], g[f]], xywh=False).view(-1).clamp(min=0)
+            scale[b[f] * A + a[f]] = q
+        scale = scale.view(B, A)
         target_scores = torch.nn.functional.one_hot(target_labels, self.nc).float() * scale.unsqueeze(-1)
         target_labels = torch.where(fg_mask, target_labels, torch.full_like(target_labels, self.nc))
         pairs = (b, g, a, cla, {"c1": c1, "c2": c2, "c3": c3, "final": final})

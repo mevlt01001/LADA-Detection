@@ -89,6 +89,24 @@ def test_soft_target_is_iou():
     assert torch.allclose(target_scores[fg].sum(-1), iou, atol=1e-6)
 
 
+def test_align_target():
+    _, _, bboxes, out = run(LADAAssigner(STRIDES, NC, soft_target="align"), BOXES)
+    _, _, _, fg_iou, gt_iou = (x[0] for x in run(LADAAssigner(STRIDES, NC, soft_target=True), BOXES)[3])
+    _, target_bboxes, target_scores, fg, gt_idx = (x[0] for x in out)
+    assert torch.equal(fg, fg_iou) and torch.equal(gt_idx[fg], gt_iou[fg])  # same positives, only targets differ
+    ciou = bbox_iou(bboxes[0][fg], target_bboxes[fg], xywh=False, CIoU=True).view(-1).clamp(min=0)
+    t = target_scores[fg].sum(-1)
+    assert (t <= ciou.max() + 1e-6).all()
+    checked = 0
+    for g in gt_idx[fg].unique():  # the best aligned positive of a gt gets the gt's best CIoU (as in TAL)
+        m = gt_idx[fg] == g
+        assert t[m].max() <= ciou[m].max() + 1e-6
+        if ciou[m].max() > 0.1:  # below this s^0.5 * u^6 is under eps
+            assert torch.isclose(t[m].max(), ciou[m].max(), atol=1e-5)
+            checked += 1
+    assert checked > 0
+
+
 def test_positives_inside_gt():
     anc, gt, _, out = run(LADAAssigner(STRIDES, NC), BOXES[2:])
     fg, idx = out[3][0], out[4][0]

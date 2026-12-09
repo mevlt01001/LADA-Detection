@@ -9,7 +9,7 @@ from ultralytics.utils.loss import v8DetectionLoss
 from .assigner import LADAAssigner
 
 
-def apply_lada(model, c2k: int = 9, c3k: int = 20, soft_target: bool = True, verbose: bool = True, **kwargs):
+def apply_lada(model, c2k: int = 9, c3k: int = 20, soft_target: bool | str = True, verbose: bool = True, **kwargs):
     """
     Replaces the TaskAlignedAssigner of an Ultralytics detection model's loss with `LADAAssigner`.
     Extra keyword arguments are passed to `LADAAssigner`. Returns the new criterion.
@@ -79,7 +79,7 @@ class LADADetectionTrainer(DetectionTrainer):
         return super().validate()
 
 
-def enable_lada(model, c2k: int = 9, c3k: int = 20, soft_target: bool = True, **kwargs):
+def enable_lada(model, c2k: int = 9, c3k: int = 20, soft_target: bool | str = True, **kwargs):
     """
     Attaches LADA to a plain `YOLO` object through Ultralytics callbacks, so `model.train(...)` needs no extra
     argument. Returns the same `model`.
