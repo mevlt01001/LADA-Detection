@@ -38,6 +38,7 @@ class LADAAssigner(torch.nn.Module):
 
     def __init__(self, strides, nc: int, c2k: int = 9, c3k: int = 20, soft_target: bool = True, r: float = 2.5,
                  anchor_scale: float = 8.0, iou_thr: float = 0.1, reg_weight: float = 1.5, dev_weight: float = 1.0,
+                 min_size: float = 0.0, match: str = "iou",
                  focal_alpha: float = 0.25, focal_gamma: float = 2.0, eps: float = 1e-9):
         super().__init__()
         self.strides = [float(s) for s in strides]
@@ -48,6 +49,9 @@ class LADAAssigner(torch.nn.Module):
         self.r = r
         self.anchor_scale = anchor_scale
         self.iou_thr = iou_thr
+        self.min_size = min_size
+        assert match in {"iou", "cla"}, match
+        self.match = match
         self.reg_weight = reg_weight
         self.dev_weight = dev_weight
         self.alpha = focal_alpha
@@ -58,7 +62,7 @@ class LADAAssigner(torch.nn.Module):
 
     def extra_repr(self):
         return (f"c2k={self.c2k}, c3k={self.c3k}, soft_target={self.soft_target}, r={self.r}, "
-                f"anchor_scale={self.anchor_scale}, iou_thr={self.iou_thr}")
+                f"anchor_scale={self.anchor_scale}, iou_thr={self.iou_thr}, min_size={self.min_size}, match={self.match}")
 
     def _levels(self, anc_points: torch.Tensor):
         """Per-level (start, end) anchor index and per-anchor stride. Anchors are ordered level by level."""
@@ -155,8 +159,9 @@ class LADAAssigner(torch.nn.Module):
         short = torch.minimum(w, h)
         pairs = []
         for s, e, st in bounds:
-            hx = torch.minimum(w.clamp(min=st) / 2, self.r * st * w / short).unsqueeze(-1)  # [B,G,1]
-            hy = torch.minimum(h.clamp(min=st) / 2, self.r * st * h / short).unsqueeze(-1)
+            m = max(st, self.min_size)
+            hx = torch.minimum(w.clamp(min=m) / 2, self.r * st * w / short).unsqueeze(-1)  # [B,G,1]
+            hy = torch.minimum(h.clamp(min=m) / 2, self.r * st * h / short).unsqueeze(-1)
             inside = ((ax[s:e] - cx.unsqueeze(-1)).abs() < hx) & ((ay[s:e] - cy.unsqueeze(-1)).abs() < hy)
             inside &= valid.unsqueeze(-1)
             bl, gl, al = inside.nonzero(as_tuple=True)
@@ -173,6 +178,8 @@ class LADAAssigner(torch.nn.Module):
         first = torch.full((B * A,), G, dtype=torch.long, device=device)
         first = first.scatter_reduce(0, key[owned], g[owned], "amin")
         owned &= g == first[key]                                                    # ties go to the first gt
+        if self.match == "cla":  # every gt keeps its candidates, shared anchors are resolved by CLA at the end
+            owned = torch.ones_like(owned)
         keep = owned & (iou >= self.iou_thr)
         gkey = b * G + g
         n_keep = torch.zeros(B * G, device=device).index_add_(0, gkey, keep.float())
