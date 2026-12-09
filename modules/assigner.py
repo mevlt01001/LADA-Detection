@@ -143,6 +143,39 @@ class LADAAssigner(torch.nn.Module):
         rank[order] = n - start.cummax(0).values
         return rank
 
+    @staticmethod
+    def _resolve(akey, gkey, cost, n_anchor: int, n_gt: int, rounds: int = 4):
+        """
+        Pick one gt per anchor among the positive pairs (akey, gkey, cost) so that no gt is left without positives:
+        every gt first gets a protected pair, its lowest cost pair on an anchor no other protected pair holds (on a
+        shared anchor the gt with fewer pairs, i.e. fewer alternatives, then the lower cost wins). The remaining
+        anchors go to the lowest cost gt. Returns the bool mask of the winning pairs.
+        """
+        dev, inf = cost.device, float("inf")
+        cost = cost.double()
+        rng = cost.max() - cost.min() + 1
+        n_pairs = torch.zeros(n_gt, dtype=cost.dtype, device=dev).index_add_(0, gkey, torch.ones_like(cost))
+        prot_key = n_pairs[gkey] * rng + cost
+        free_key = (n_pairs.max() + 1) * rng + cost
+        low = torch.full((n_gt,), inf, dtype=cost.dtype, device=dev).scatter_reduce(0, gkey, cost, "amin")
+        prot = cost <= low[gkey]
+        for i in range(rounds + 1):
+            c = torch.where(prot, prot_key, free_key)
+            best = torch.full((n_anchor,), inf, dtype=cost.dtype, device=dev).scatter_reduce(0, akey, c, "amin")
+            win = c <= best[akey]
+            n_win = torch.zeros(n_gt, device=dev).index_add_(0, gkey, win.float())
+            lost = n_win[gkey] == 0  # pairs of gts left without positives
+            if i == rounds or not lost.any():
+                break
+            held = torch.zeros(n_anchor, dtype=torch.bool, device=dev)
+            held[akey[win & prot]] = True
+            cand = lost & ~held[akey]
+            if not cand.any():
+                break
+            low = torch.full((n_gt,), inf, dtype=cost.dtype, device=dev).scatter_reduce(0, gkey[cand], cost[cand], "amin")
+            prot |= cand & (cost <= low[gkey])
+        return win
+
     def _assign(self, pd_scores, pd_bboxes, anc_points, gt_labels, gt_bboxes, mask_gt):
         B, A, _ = pd_scores.shape
         G = gt_bboxes.shape[1]
@@ -219,11 +252,11 @@ class LADAAssigner(torch.nn.Module):
         final = torch.zeros_like(c3)
         final[i3] = (v3 < mean[k3]) | (v3 <= low[k3])
 
-        # an anchor positive for several gts (only possible for fallback gts) takes the lowest CLA one
+        # an anchor positive for several gts goes to the lowest CLA one, but every gt keeps its best positive
+        # (otherwise small objects inside large ones, e.g. a helmet on a person, can lose all their positives)
         f = final.nonzero().view(-1)
-        fkey = b[f] * A + a[f]
-        fbest = torch.full((B * A,), float("inf"), device=device).scatter_reduce(0, fkey, cla[f], "amin")
-        f = f[cla[f] <= fbest[fkey]]
+        if f.numel():
+            f = f[self._resolve(b[f] * A + a[f], gkey[f], cla[f], B * A, B * G)]
         target_gt_idx = torch.zeros(B * A, dtype=torch.long, device=device)
         target_gt_idx[b[f] * A + a[f]] = g[f]
         fg_mask = torch.zeros(B * A, dtype=torch.bool, device=device)

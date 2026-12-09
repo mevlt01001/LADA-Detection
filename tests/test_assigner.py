@@ -65,6 +65,36 @@ def test_every_gt_gets_positives(seed):
     assert all(n <= 20 for n in per), per
 
 
+@pytest.mark.parametrize("kw", [{}, dict(min_size=24, match="cla")])
+def test_small_object_inside_large_keeps_positives(kw):
+    # an 8 px helmet inside a person: with the default settings its only candidate is the stride 32 anchor at its
+    # center, which is also the person's best anchor (it predicts "person" with the person box)
+    gt = torch.tensor([[100, 60, 400, 600], [236, 300, 244, 308]], dtype=torch.float).view(1, 2, 4)
+    anc = anchors()
+    scores = predictions(anc)[0]
+    scores[0, (anc == torch.tensor([240.0, 304.0])).all(1), 0] = 0.95
+    bboxes = gt[:, :1].expand(1, anc.shape[0], 4).clone()
+    labels = torch.tensor([0.0, 1.0]).view(1, 2, 1)
+    out = LADAAssigner(STRIDES, NC, **kw)(scores, bboxes, anc, labels, gt, torch.ones(1, 2, 1))
+    per = positives_per_gt(out, 2)
+    assert all(n >= 1 for n in per), per
+
+
+def test_resolve_keeps_one_positive_per_gt():
+    # gt 0 has the lowest cost on every anchor it shares with gt 1
+    akey, gkey = torch.tensor([0, 1, 2, 0, 1]), torch.tensor([0, 0, 0, 1, 1])
+    win = LADAAssigner._resolve(akey, gkey, torch.tensor([1.0, 2.0, 3.0, 5.0, 4.0]), 3, 2)
+    assert win.tolist() == [True, False, True, False, True]
+    # both gts have their best pair on anchor 0: the loser gets its next best free anchor
+    akey, gkey = torch.tensor([0, 1, 0, 1]), torch.tensor([0, 0, 1, 1])
+    win = LADAAssigner._resolve(akey, gkey, torch.tensor([1.0, 2.0, 1.5, 3.0]), 2, 2)
+    assert win.tolist() == [True, False, False, True]
+    # gt 1 has a single pair, on gt 0's best anchor: it wins it, gt 0 keeps its other anchors
+    akey, gkey = torch.tensor([0, 1, 2, 0]), torch.tensor([0, 0, 0, 1])
+    win = LADAAssigner._resolve(akey, gkey, torch.tensor([1.0, 2.0, 3.0, 4.0]), 3, 2)
+    assert win.tolist() == [False, True, True, True]
+
+
 def test_padding_is_ignored():
     boxes = BOXES[:2] + [[0, 0, 0, 0]]
     _, _, _, out = run(LADAAssigner(STRIDES, NC), boxes, mask=[1, 1, 0])
