@@ -35,11 +35,15 @@ class LADAAssigner(torch.nn.Module):
         iou_thr (float): preliminary matching IoU threshold
         reg_weight (float): λ1, weight of the GIoU loss in CLA
         dev_weight (float): λ2, weight of the deviation loss in CLA
+        min_size (float): gt sides are enlarged to at least this many pixels for the C1 inside test
+        match (str): "iou": preliminary matching by anchor box IoU (paper), "cla": every gt keeps its candidates,
+            shared anchors are resolved by CLA at the end
+        dlt_std (float): DLT threshold is mean + dlt_std * std of the C3 CLA (paper: 0)
     """
 
     def __init__(self, strides, nc: int, c2k: int = 9, c3k: int = 20, soft_target: bool = True, r: float = 2.5,
                  anchor_scale: float = 8.0, iou_thr: float = 0.1, reg_weight: float = 1.5, dev_weight: float = 1.0,
-                 min_size: float = 0.0, match: str = "iou",
+                 min_size: float = 0.0, match: str = "iou", dlt_std: float = 0.0,
                  focal_alpha: float = 0.25, focal_gamma: float = 2.0, eps: float = 1e-9):
         super().__init__()
         self.strides = [float(s) for s in strides]
@@ -51,6 +55,7 @@ class LADAAssigner(torch.nn.Module):
         self.anchor_scale = anchor_scale
         self.iou_thr = iou_thr
         self.min_size = min_size
+        self.dlt_std = dlt_std
         assert soft_target in {True, False, "iou", "align"}, soft_target
         assert match in {"iou", "cla"}, match
         self.match = match
@@ -64,7 +69,7 @@ class LADAAssigner(torch.nn.Module):
 
     def extra_repr(self):
         return (f"c2k={self.c2k}, c3k={self.c3k}, soft_target={self.soft_target}, r={self.r}, "
-                f"anchor_scale={self.anchor_scale}, iou_thr={self.iou_thr}, min_size={self.min_size}, match={self.match}")
+                f"anchor_scale={self.anchor_scale}, iou_thr={self.iou_thr}, min_size={self.min_size}, match={self.match}, dlt_std={self.dlt_std}")
 
     def _levels(self, anc_points: torch.Tensor):
         """Per-level (start, end) anchor index and per-anchor stride. Anchors are ordered level by level."""
@@ -248,9 +253,13 @@ class LADAAssigner(torch.nn.Module):
         k3, v3 = gkey[i3], cla[i3]
         n3 = torch.zeros(B * G, device=device).index_add_(0, k3, torch.ones_like(v3))
         mean = torch.zeros(B * G, device=device).index_add_(0, k3, v3) / n3.clamp(min=1)
+        thr = mean
+        if self.dlt_std:
+            var = torch.zeros(B * G, device=device).index_add_(0, k3, (v3 - mean[k3]) ** 2) / n3.clamp(min=1)
+            thr = mean + self.dlt_std * var.sqrt()
         low = torch.full((B * G,), float("inf"), device=device).scatter_reduce(0, k3, v3, "amin")
         final = torch.zeros_like(c3)
-        final[i3] = (v3 < mean[k3]) | (v3 <= low[k3])
+        final[i3] = (v3 < thr[k3]) | (v3 <= low[k3])
 
         # an anchor positive for several gts goes to the lowest CLA one, but every gt keeps its best positive
         # (otherwise small objects inside large ones, e.g. a helmet on a person, can lose all their positives)

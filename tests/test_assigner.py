@@ -137,6 +137,16 @@ def test_align_target():
     assert checked > 0
 
 
+def test_dlt_std_widens_threshold():
+    a = run(LADAAssigner(STRIDES, NC), BOXES)
+    st0 = LADAAssigner(STRIDES, NC).stages(*predictions(a[0]), a[0], torch.zeros(1, len(BOXES), 1), a[1],
+                                           torch.ones(1, len(BOXES), 1))
+    st1 = LADAAssigner(STRIDES, NC, dlt_std=1.0).stages(*predictions(a[0]), a[0], torch.zeros(1, len(BOXES), 1),
+                                                         a[1], torch.ones(1, len(BOXES), 1))
+    assert torch.equal(st0["c3"], st1["c3"])
+    assert (st1["final"] | ~st0["final"]).all() and st1["final"].sum() > st0["final"].sum()
+
+
 def test_positives_inside_gt():
     anc, gt, _, out = run(LADAAssigner(STRIDES, NC), BOXES[2:])
     fg, idx = out[3][0], out[4][0]
