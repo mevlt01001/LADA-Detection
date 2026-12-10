@@ -81,28 +81,43 @@ def assignment_stages(weights, image, label=None, imgsz=640, assigner="lada+", *
     return img, gt_bboxes[0].cpu(), anc.cpu(), stride_a.cpu(), {k: stages[k][0].cpu() for k in STAGES}
 
 
-def draw(img, gt, anc, stride_a, stages, cell=480):
+def draw(img, gt, anc, stride_a, stages, cell=480, min_width=280):
+    """One row per pyramid level, one column per stage. The letterbox padding is cropped away."""
+    content = (img != 114).any(-1)
+    ys, xs = content.any(1).nonzero()[0], content.any(0).nonzero()[0]
+    y0, y1, x0, x1 = (ys[0], ys[-1] + 1, xs[0], xs[-1] + 1) if len(ys) else (0, img.shape[0], 0, img.shape[1])
+    scale = max(cell / (y1 - y0), min_width / (x1 - x0))
+    base = cv2.resize(img[y0:y1, x0:x1], None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
+    base = (base * 0.6).astype(np.uint8)  # dimmed, so the anchors stand out
+
+    def pt(x, y):
+        return int(round((x - x0) * scale)), int(round((y - y0) * scale))
+
+    def label(text, width, height, scale_=0.6):
+        bar = np.zeros((height, width, 3), np.uint8)
+        cv2.putText(bar, text, (10, height // 2 + 7), cv2.FONT_HERSHEY_SIMPLEX, scale_, (255, 255, 255), 1, cv2.LINE_AA)
+        return bar
+
     colors = [tuple(int(c) for c in np.random.default_rng(i).integers(64, 256, 3)) for i in range(len(gt))]
-    levels = sorted(set(stride_a.tolist()))
-    rows = []
-    for st in levels:
-        row = []
-        for key, title in zip(STAGES, TITLES):
-            canvas = img.copy()
+    h, w = base.shape[:2]
+    side, gap = 110, 6
+    vgap = np.full((h + 30, gap, 3), 255, np.uint8)
+    header = [label("", side, 36)]
+    for title in TITLES:
+        header += [np.full((36, gap, 3), 255, np.uint8), label(title, w, 36)]
+    rows = [np.hstack(header)]
+    for st in sorted(set(stride_a.tolist())):
+        row = [label(f"stride {int(st)}", side, h + 30)]
+        for key in STAGES:
+            canvas = base.copy()
             for g, box in enumerate(gt.tolist()):
-                cv2.rectangle(canvas, tuple(map(int, box[:2])), tuple(map(int, box[2:])), colors[g], 2)
+                cv2.rectangle(canvas, pt(*box[:2]), pt(*box[2:]), colors[g], 2)
             mask = stages[key] & (stride_a == st)
             for g, a in mask.nonzero().tolist():
-                cv2.circle(canvas, tuple(map(int, anc[a].tolist())), max(2, int(st) // 6), colors[g], -1)
-            canvas = cv2.resize(canvas, (cell, cell))
-            n = int(mask.sum())
-            cv2.putText(canvas, f"{title} | stride {int(st)} | {n}", (8, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
-                        (0, 0, 0), 3)
-            cv2.putText(canvas, f"{title} | stride {int(st)} | {n}", (8, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
-                        (255, 255, 255), 1)
-            row.append(canvas)
-        rows.append(np.concatenate(row, 1))
-    return np.concatenate(rows, 0)
+                cv2.circle(canvas, pt(*anc[a].tolist()), max(3, round(st * scale / 6)), colors[g], -1)
+            row += [vgap, np.vstack([canvas, label(f"{int(mask.sum())} anchors", w, 30, 0.5)])]
+        rows += [np.full((gap, rows[0].shape[1], 3), 255, np.uint8), np.hstack(row)]
+    return np.vstack(rows)
 
 
 def main():
