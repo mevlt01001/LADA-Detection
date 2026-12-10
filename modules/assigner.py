@@ -49,6 +49,9 @@ class LADAAssigner(torch.nn.Module):
             target by max(IoU, w * prior IoU), the IoU of a box of the gt's size centred on the anchor. Set by
             `LADADetectionTrainer.prior_epochs` to fade from 1 to 0 at the start of training, when predicted boxes
             are still poor (a warm-up like TOOD's and PP-YOLOE's static assigner epochs)
+        cls_cost (str): class term of CLA. "focal" (paper): focal loss with target 1 for the gt class and 0 for the
+            others. "soft" (RTMDet): BCE with the IoU as the gt class target, scaled by |target - p|^2, so anchors
+            whose score already matches their IoU cost less
         target_floor (float): soft targets only; an object whose best positive's class target is below this value
             gets its positives' targets raised to it, so its box loss weight is not zero (default 0: off)
     """
@@ -57,7 +60,8 @@ class LADAAssigner(torch.nn.Module):
                  r: float = 2.5, anchor_scale: float = 8.0, iou_thr: float = 0.1, reg_weight: float = 1.5,
                  dev_weight: float = 1.0, min_size: float = 0.0, match: str = "iou", keep_all_gts: bool = False,
                  dlt_std: float = 0.0, select: str = "dlt", dk_topq: int = 10, target_floor: float = 0.0,
-                 prior_weight: float = 0.0, focal_alpha: float = 0.25, focal_gamma: float = 2.0, eps: float = 1e-9):
+                 prior_weight: float = 0.0, cls_cost: str = "focal", focal_alpha: float = 0.25,
+                 focal_gamma: float = 2.0, eps: float = 1e-9):
         super().__init__()
         self.strides = [float(s) for s in strides]
         self.nc = nc
@@ -75,6 +79,8 @@ class LADAAssigner(torch.nn.Module):
         self.dk_topq = dk_topq
         self.target_floor = target_floor
         self.prior_weight = prior_weight
+        self.cls_cost = cls_cost
+        assert cls_cost in {"focal", "soft"}, cls_cost
         assert soft_target in {True, False, "iou", "align"}, soft_target
         assert match in {"iou", "cla"}, match
         self.match = match
@@ -91,7 +97,8 @@ class LADAAssigner(torch.nn.Module):
                 f"anchor_scale={self.anchor_scale}, iou_thr={self.iou_thr}, min_size={self.min_size}, "
                 f"match={self.match}, keep_all_gts={self.keep_all_gts}, dlt_std={self.dlt_std}"
                 + (f", select={self.select}" if self.select != "dlt" else "")
-                + (f", target_floor={self.target_floor}" if self.target_floor else ""))
+                + (f", target_floor={self.target_floor}" if self.target_floor else "")
+                + (f", cls_cost={self.cls_cost}" if self.cls_cost != "focal" else ""))
 
     def _levels(self, anc_points: torch.Tensor):
         """Per-level (start, end) anchor index and per-anchor stride. Anchors are ordered level by level."""
@@ -277,14 +284,19 @@ class LADAAssigner(torch.nn.Module):
 
         # CLA of the C1 pairs
         p = pd_scores.clamp(eps, 1 - eps)
-        neg = -(1 - self.alpha) * p.pow(self.gamma) * (1 - p).log()                 # [B,A,nc]
-        neg_sum = neg.sum(-1)                                                       # [B,A]
         c = labels[b, g]
         pc = p[b, a, c]
         p_c = pc
-        l_cls = neg_sum[b, a] - neg[b, a, c] - self.alpha * (1 - pc).pow(self.gamma) * pc.log()
-        del p, neg
         giou = bbox_iou(pd_bboxes[b, a], gt_bboxes[b, g], xywh=False, GIoU=True).view(-1)
+        if self.cls_cost == "soft":  # RTMDet: BCE(p, onehot * IoU) * |onehot * IoU - p|^2 over the classes
+            neg = -p.pow(2) * (1 - p).log()
+            t = bbox_iou(pd_bboxes[b, a], gt_bboxes[b, g], xywh=False).view(-1).clamp(0, 1)
+            pos = -(t * pc.log() + (1 - t) * (1 - pc).log()) * (t - pc).pow(2)
+        else:  # focal loss, target 1 for the gt class
+            neg = -(1 - self.alpha) * p.pow(self.gamma) * (1 - p).log()             # [B,A,nc]
+            pos = -self.alpha * (1 - pc).pow(self.gamma) * pc.log()
+        l_cls = neg.sum(-1)[b, a] - neg[b, a, c] + pos
+        del p, neg
         prior = None
         if self.prior_weight > 0:  # IoU of a gt sized box centred on the anchor
             ox, oy = (ax[a] - cx[b, g]).abs(), (ay[a] - cy[b, g]).abs()

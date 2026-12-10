@@ -393,3 +393,15 @@ def test_prior_epochs_fade():
     for t.epoch in range(6):
         weights.append(t._prior_weight())
     assert weights == [1.0, 0.75, 0.5, 0.25, 0.0, 0.0]
+
+
+def test_soft_class_cost():
+    strides, nc, args = _random_batch(seed=3, G=8)
+    asg = LADAPlusAssigner(strides, nc, cls_cost="soft")
+    _, _, scores, fg, idx = asg(*args)
+    B, G = args[4].shape[:2]
+    for b in range(B):
+        assert (torch.bincount(idx[b][fg[b]], minlength=G) >= 1).all()  # LADA+ still keeps every gt
+    assert "cls_cost=soft" in asg.extra_repr()
+    with pytest.raises(AssertionError):
+        LADAPlusAssigner(strides, nc, cls_cost="other")
