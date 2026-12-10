@@ -42,12 +42,18 @@ class LADAAssigner(torch.nn.Module):
         keep_all_gts (bool): no gt is left without positives: a gt that loses all candidates in step 0 keeps them
             and on shared anchors every gt keeps at least one (paper: False)
         dlt_std (float): DLT threshold is mean + dlt_std * std of the C3 CLA (paper: 0)
+        select (str): how the positives are picked from C3: "dlt" (paper) or "dynamic_k": the `dk_topq` highest
+            IoU(pred, gt) of C3 are summed and floored to k >= 1 (SimOTA), and the k lowest CLA anchors are kept
+        dk_topq (int): number of IoUs summed for "dynamic_k"
+        target_floor (float): soft targets only; an object whose best positive's class target is below this value
+            gets its positives' targets raised to it, so its box loss weight is not zero (default 0: off)
     """
 
     def __init__(self, strides, nc: int, c2k: int = 9, c3k: int = 20, soft_target: bool | str = False,
                  r: float = 2.5, anchor_scale: float = 8.0, iou_thr: float = 0.1, reg_weight: float = 1.5,
                  dev_weight: float = 1.0, min_size: float = 0.0, match: str = "iou", keep_all_gts: bool = False,
-                 dlt_std: float = 0.0, focal_alpha: float = 0.25, focal_gamma: float = 2.0, eps: float = 1e-9):
+                 dlt_std: float = 0.0, select: str = "dlt", dk_topq: int = 10, target_floor: float = 0.0,
+                 focal_alpha: float = 0.25, focal_gamma: float = 2.0, eps: float = 1e-9):
         super().__init__()
         self.strides = [float(s) for s in strides]
         self.nc = nc
@@ -60,6 +66,10 @@ class LADAAssigner(torch.nn.Module):
         self.min_size = min_size
         self.keep_all_gts = keep_all_gts
         self.dlt_std = dlt_std
+        assert select in {"dlt", "dynamic_k"}, select
+        self.select = select
+        self.dk_topq = dk_topq
+        self.target_floor = target_floor
         assert soft_target in {True, False, "iou", "align"}, soft_target
         assert match in {"iou", "cla"}, match
         self.match = match
@@ -74,7 +84,9 @@ class LADAAssigner(torch.nn.Module):
     def extra_repr(self):
         return (f"c2k={self.c2k}, c3k={self.c3k}, soft_target={self.soft_target}, r={self.r}, "
                 f"anchor_scale={self.anchor_scale}, iou_thr={self.iou_thr}, min_size={self.min_size}, "
-                f"match={self.match}, keep_all_gts={self.keep_all_gts}, dlt_std={self.dlt_std}")
+                f"match={self.match}, keep_all_gts={self.keep_all_gts}, dlt_std={self.dlt_std}"
+                + (f", select={self.select}" if self.select != "dlt" else "")
+                + (f", target_floor={self.target_floor}" if self.target_floor else ""))
 
     def _levels(self, anc_points: torch.Tensor):
         """Per-level (start, end) anchor index and per-anchor stride. Anchors are ordered level by level."""
@@ -290,7 +302,13 @@ class LADAAssigner(torch.nn.Module):
             thr = mean + self.dlt_std * var.sqrt()
         low = torch.full((B * G,), float("inf"), device=device).scatter_reduce(0, k3, v3, "amin")
         final = torch.zeros_like(c3)
-        final[i3] = (v3 < thr[k3]) | (v3 <= low[k3])
+        if self.select == "dynamic_k":  # SimOTA: k = floor(sum of the top-q IoUs), the k lowest CLA anchors of C3
+            iou3 = bbox_iou(pd_bboxes[b[i3], a[i3]], gt_bboxes[b[i3], g[i3]], xywh=False).view(-1).clamp(min=0)
+            top = self._rank(k3, -iou3) < self.dk_topq
+            k_dyn = torch.zeros(B * G, device=device).index_add_(0, k3[top], iou3[top]).floor().clamp(min=1)
+            final[i3] = self._rank(k3, v3) < k_dyn[k3]
+        else:
+            final[i3] = (v3 < thr[k3]) | (v3 <= low[k3])
 
         # an anchor positive for several gts goes to the lowest CLA one; with keep_all_gts every gt keeps one
         # (otherwise small objects inside large ones, e.g. a helmet on a person, can lose all their positives)
@@ -317,6 +335,10 @@ class LADAAssigner(torch.nn.Module):
                 q = q * umax[k] / (qmax[k] + eps)
             else:
                 q = bbox_iou(pd_bboxes[b[f], a[f]], gt_bboxes[b[f], g[f]], xywh=False).view(-1).clamp(min=0)
+            if self.target_floor > 0:  # objects whose positives all have a ~0 target would get no box loss weight
+                k = gkey[f]
+                best = torch.zeros(B * G, device=device).scatter_reduce(0, k, q, "amax")
+                q = torch.where(best[k] < self.target_floor, q.clamp(min=self.target_floor), q)
             scale[b[f] * A + a[f]] = q
         scale = scale.view(B, A)
         target_scores = torch.nn.functional.one_hot(target_labels, self.nc).float() * scale.unsqueeze(-1)
