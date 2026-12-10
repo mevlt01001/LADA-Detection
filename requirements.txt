@@ -1,8 +1,6 @@
-# Core dependencies for Ultralytics YOLO with LADA
-torch>=2.0.0
-torchvision>=0.15.0
-ultralytics>=8.0.0
-numpy>=1.23.0
-opencv-python>=4.7.0
-pillow>=9.5.0
-pyyaml>=6.0
+# Ultralytics brings PyTorch, NumPy and OpenCV with it.
+# Checked with 8.4.0 and 8.4.231. 8.3.0 fails in validation with NumPy 2 (np.trapz was removed).
+ultralytics>=8.4.0
+
+# unit tests only
+pytest
