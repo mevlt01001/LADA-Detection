@@ -17,11 +17,15 @@ class LADAAssigner(torch.nn.Module):
         3. C2: `c2k` lowest CLA anchors per pyramid level. C3: `c3k` lowest CLA anchors of C2.
         4. DLT: C3 anchors with CLA below the C3 mean are positives.
 
-    Adaptations for YOLO:
-        - A gt that loses all candidates in step 0 (objects much smaller than `anchor_scale` strides) keeps its
-          unfiltered candidates, and gt sides smaller than a stride are enlarged to one stride for the inside test,
-          so every gt has candidates. The best C3 anchor is always a positive.
-        - YOLO has no IoU branch, so with `soft_target=True` the class target of a positive is IoU(pred, gt).
+    Adaptations for YOLO (the defaults; `soft_target=False, min_size=0, match="iou"` is the paper's assignment):
+        - `min_size=24`: gt sides are enlarged to 24 px for the C1 inside test (TAL enlarges small gts too), so
+          small objects get candidates on the fine levels. A gt that loses all candidates in step 0 keeps its
+          unfiltered candidates.
+        - `match="cla"`: step 0 only drops the levels whose anchor boxes do not fit the gt; an anchor that ends up
+          positive for several gts goes to the lowest CLA one, but every gt keeps at least one positive (a small
+          object inside a large one, e.g. a helmet on a person, would otherwise lose all of them).
+        - `soft_target="align"`: YOLO has no IoU branch, so the class target of a positive is TAL's normalized
+          alignment metric, the scale the Ultralytics loss gains are tuned for.
 
     Args:
         strides (list[float]): model strides, e.g. [8, 16, 32]
@@ -36,14 +40,14 @@ class LADAAssigner(torch.nn.Module):
         reg_weight (float): λ1, weight of the GIoU loss in CLA
         dev_weight (float): λ2, weight of the deviation loss in CLA
         min_size (float): gt sides are enlarged to at least this many pixels for the C1 inside test
-        match (str): "iou": preliminary matching by anchor box IoU (paper), "cla": every gt keeps its candidates,
-            shared anchors are resolved by CLA at the end
+        match (str): "cla": every gt keeps its candidates, shared anchors are resolved by CLA at the end,
+            "iou": an anchor belongs to the gt whose box has the largest IoU with its anchor box (paper)
         dlt_std (float): DLT threshold is mean + dlt_std * std of the C3 CLA (paper: 0)
     """
 
-    def __init__(self, strides, nc: int, c2k: int = 9, c3k: int = 20, soft_target: bool = True, r: float = 2.5,
-                 anchor_scale: float = 8.0, iou_thr: float = 0.1, reg_weight: float = 1.5, dev_weight: float = 1.0,
-                 min_size: float = 0.0, match: str = "iou", dlt_std: float = 0.0,
+    def __init__(self, strides, nc: int, c2k: int = 9, c3k: int = 20, soft_target: bool | str = "align",
+                 r: float = 2.5, anchor_scale: float = 8.0, iou_thr: float = 0.1, reg_weight: float = 1.5,
+                 dev_weight: float = 1.0, min_size: float = 24.0, match: str = "cla", dlt_std: float = 0.0,
                  focal_alpha: float = 0.25, focal_gamma: float = 2.0, eps: float = 1e-9):
         super().__init__()
         self.strides = [float(s) for s in strides]
@@ -69,7 +73,8 @@ class LADAAssigner(torch.nn.Module):
 
     def extra_repr(self):
         return (f"c2k={self.c2k}, c3k={self.c3k}, soft_target={self.soft_target}, r={self.r}, "
-                f"anchor_scale={self.anchor_scale}, iou_thr={self.iou_thr}, min_size={self.min_size}, match={self.match}, dlt_std={self.dlt_std}")
+                f"anchor_scale={self.anchor_scale}, iou_thr={self.iou_thr}, min_size={self.min_size}, "
+                f"match={self.match}, dlt_std={self.dlt_std}")
 
     def _levels(self, anc_points: torch.Tensor):
         """Per-level (start, end) anchor index and per-anchor stride. Anchors are ordered level by level."""
@@ -177,7 +182,8 @@ class LADAAssigner(torch.nn.Module):
             cand = lost & ~held[akey]
             if not cand.any():
                 break
-            low = torch.full((n_gt,), inf, dtype=cost.dtype, device=dev).scatter_reduce(0, gkey[cand], cost[cand], "amin")
+            low = torch.full((n_gt,), inf, dtype=cost.dtype, device=dev)
+            low = low.scatter_reduce(0, gkey[cand], cost[cand], "amin")
             prot |= cand & (cost <= low[gkey])
         return win
 

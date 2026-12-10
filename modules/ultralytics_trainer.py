@@ -9,7 +9,8 @@ from ultralytics.utils.loss import v8DetectionLoss
 from .assigner import LADAAssigner
 
 
-def apply_lada(model, c2k: int = 9, c3k: int = 20, soft_target: bool | str = True, verbose: bool = True, **kwargs):
+def apply_lada(model, c2k: int = 9, c3k: int = 20, soft_target: bool | str = "align", verbose: bool = True,
+               **kwargs):
     """
     Replaces the TaskAlignedAssigner of an Ultralytics detection model's loss with `LADAAssigner`.
     Extra keyword arguments are passed to `LADAAssigner`. Returns the new criterion.
@@ -57,14 +58,15 @@ class LADADetectionTrainer(DetectionTrainer):
         model.train(data="dataset.yaml", trainer=LADADetectionTrainer)
 
     LADA options are class attributes: `c2k`, `c3k`, `soft_target` and `lada_kwargs` (other `LADAAssigner`
-    arguments). Subclass to change them:
+    arguments). Subclass to change them, e.g. the paper's assignment:
 
-        class MyTrainer(LADADetectionTrainer):
+        class PaperTrainer(LADADetectionTrainer):
             soft_target = False
+            lada_kwargs = {"min_size": 0, "match": "iou"}
     """
     c2k = 9
     c3k = 20
-    soft_target = True
+    soft_target = "align"
     lada_kwargs = {}
 
     def _lada_cfg(self):
@@ -79,7 +81,7 @@ class LADADetectionTrainer(DetectionTrainer):
         return super().validate()
 
 
-def enable_lada(model, c2k: int = 9, c3k: int = 20, soft_target: bool | str = True, **kwargs):
+def enable_lada(model, c2k: int = 9, c3k: int = 20, soft_target: bool | str = "align", **kwargs):
     """
     Attaches LADA to a plain `YOLO` object through Ultralytics callbacks, so `model.train(...)` needs no extra
     argument. Returns the same `model`.

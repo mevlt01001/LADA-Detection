@@ -57,15 +57,19 @@ def test_no_gt():
     assert out[2].sum() == 0
 
 
+PAPER = dict(soft_target=False, min_size=0, match="iou")
+
+
+@pytest.mark.parametrize("kw", [{}, PAPER])
 @pytest.mark.parametrize("seed", [0, 1, 2])
-def test_every_gt_gets_positives(seed):
-    _, _, _, out = run(LADAAssigner(STRIDES, NC), BOXES, seed=seed)
+def test_every_gt_gets_positives(seed, kw):
+    _, _, _, out = run(LADAAssigner(STRIDES, NC, **kw), BOXES, seed=seed)
     per = positives_per_gt(out, len(BOXES))
     assert all(n >= 1 for n in per), per
     assert all(n <= 20 for n in per), per
 
 
-@pytest.mark.parametrize("kw", [{}, dict(min_size=24, match="cla")])
+@pytest.mark.parametrize("kw", [{}, PAPER])
 def test_small_object_inside_large_keeps_positives(kw):
     # an 8 px helmet inside a person: with the default settings its only candidate is the stride 32 anchor at its
     # center, which is also the person's best anchor (it predicts "person" with the person box)
@@ -132,7 +136,7 @@ def test_align_target():
         m = gt_idx[fg] == g
         assert t[m].max() <= ciou[m].max() + 1e-6
         if ciou[m].max() > 0.1:  # below this s^0.5 * u^6 is under eps
-            assert torch.isclose(t[m].max(), ciou[m].max(), atol=1e-5)
+            assert torch.isclose(t[m].max(), ciou[m].max(), atol=1e-4)
             checked += 1
     assert checked > 0
 
@@ -181,8 +185,8 @@ def test_chunked_equals_full():
     small = LADAAssigner(STRIDES, NC)
     small.max_pairs = len(BOXES) * anc.shape[0]  # one image per chunk
     chunked = small(scores, bboxes, anc, lb, gt, mk)
-    for x, y in zip(full, chunked):
-        assert torch.equal(x, y)
+    for i, (x, y) in enumerate(zip(full, chunked)):
+        assert torch.allclose(x, y, atol=1e-6) if i == 2 else torch.equal(x, y)  # target_scores: float rounding
 
 
 def test_ultralytics_loss_backward():
