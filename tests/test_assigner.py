@@ -329,3 +329,67 @@ def test_varifocal_class_loss_backward():
     loss, _ = model.loss(batch)
     loss.sum().backward()
     assert torch.isfinite(loss).all()
+
+
+def _yolo_batch():
+    return {"img": torch.rand(2, 3, 320, 320), "batch_idx": torch.tensor([0., 1.]),
+            "cls": torch.tensor([[1.], [2.]]), "bboxes": torch.tensor([[0.5, 0.5, 0.3, 0.4], [0.3, 0.3, 0.1, 0.1]])}
+
+
+def test_quality_focal_loss():
+    from modules.ultralytics_trainer import QualityFocalBCE
+
+    logits = torch.tensor([0.0, 2.0, -3.0])
+    target = torch.sigmoid(logits)
+    assert torch.allclose(QualityFocalBCE()(logits, target), torch.zeros(3), atol=1e-6)  # calibrated: no loss
+    bce = torch.nn.BCEWithLogitsLoss(reduction="none")
+    t = torch.tensor([1.0, 0.0, 0.5])
+    assert torch.allclose(QualityFocalBCE(beta=0)(logits, t), bce(logits, t))
+
+
+def test_box_floor_changes_box_weights_only():
+    from ultralytics import YOLO
+    from ultralytics.cfg import get_cfg
+
+    from modules.ultralytics_trainer import FlooredBboxLoss, apply_assigner
+
+    losses = []
+    for floor in (0.0, 1.0):
+        torch.manual_seed(0)
+        model = YOLO("yolo11n.yaml").model
+        model.args = get_cfg()
+        apply_assigner(model, "lada+", verbose=False, box_floor=floor, cls_loss="qfl")
+        assert isinstance(model.criterion.bbox_loss, FlooredBboxLoss) == (floor > 0)
+        model.train()
+        torch.manual_seed(0)
+        loss, items = model.loss(_yolo_batch())
+        loss.sum().backward()
+        losses.append(items)
+    plain, floored = losses
+    assert all(torch.isfinite(v) for v in floored.values())
+    assert plain["cls_loss"] == floored["cls_loss"]  # class loss unchanged
+    assert floored["box_loss"] > plain["box_loss"]  # every positive's box weight raised to 1
+
+
+def test_prior_weight():
+    strides, nc, (scores, pd, anc, labels, gt, mask) = _random_batch(seed=2)
+    far = torch.tensor([0., 0., 2., 2.]).expand_as(pd).clone()  # no overlap: align targets are all 0
+    plain = LADAPlusAssigner(strides, nc)(scores, far, anc, labels, gt, mask)
+    warm = LADAPlusAssigner(strides, nc, prior_weight=1.0)(scores, far, anc, labels, gt, mask)
+    assert plain[2].sum() == 0 and warm[2].sum() > 0
+    w = warm[2].sum(-1)[warm[3]]
+    assert (w > 0).all() and (w <= 1).all()
+    off = LADAPlusAssigner(strides, nc, prior_weight=0.0)(*_random_batch(seed=2)[2])
+    ref = LADAPlusAssigner(strides, nc)(*_random_batch(seed=2)[2])
+    assert all(torch.equal(x, y) for x, y in zip(off, ref))
+
+
+def test_prior_epochs_fade():
+    from modules.ultralytics_trainer import LADADetectionTrainer
+
+    t = LADADetectionTrainer.__new__(LADADetectionTrainer)
+    t.prior_epochs = 4
+    weights = []
+    for t.epoch in range(6):
+        weights.append(t._prior_weight())
+    assert weights == [1.0, 0.75, 0.5, 0.25, 0.0, 0.0]

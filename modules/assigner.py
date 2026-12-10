@@ -45,6 +45,10 @@ class LADAAssigner(torch.nn.Module):
         select (str): how the positives are picked from C3: "dlt" (paper) or "dynamic_k": the `dk_topq` highest
             IoU(pred, gt) of C3 are summed and floored to k >= 1 (SimOTA), and the k lowest CLA anchors are kept
         dk_topq (int): number of IoUs summed for "dynamic_k"
+        prior_weight (float): w > 0 replaces the IoUs of the predicted boxes in the CLA box term and in the class
+            target by max(IoU, w * prior IoU), the IoU of a box of the gt's size centred on the anchor. Set by
+            `LADADetectionTrainer.prior_epochs` to fade from 1 to 0 at the start of training, when predicted boxes
+            are still poor (a warm-up like TOOD's and PP-YOLOE's static assigner epochs)
         target_floor (float): soft targets only; an object whose best positive's class target is below this value
             gets its positives' targets raised to it, so its box loss weight is not zero (default 0: off)
     """
@@ -53,7 +57,7 @@ class LADAAssigner(torch.nn.Module):
                  r: float = 2.5, anchor_scale: float = 8.0, iou_thr: float = 0.1, reg_weight: float = 1.5,
                  dev_weight: float = 1.0, min_size: float = 0.0, match: str = "iou", keep_all_gts: bool = False,
                  dlt_std: float = 0.0, select: str = "dlt", dk_topq: int = 10, target_floor: float = 0.0,
-                 focal_alpha: float = 0.25, focal_gamma: float = 2.0, eps: float = 1e-9):
+                 prior_weight: float = 0.0, focal_alpha: float = 0.25, focal_gamma: float = 2.0, eps: float = 1e-9):
         super().__init__()
         self.strides = [float(s) for s in strides]
         self.nc = nc
@@ -70,6 +74,7 @@ class LADAAssigner(torch.nn.Module):
         self.select = select
         self.dk_topq = dk_topq
         self.target_floor = target_floor
+        self.prior_weight = prior_weight
         assert soft_target in {True, False, "iou", "align"}, soft_target
         assert match in {"iou", "cla"}, match
         self.match = match
@@ -280,6 +285,13 @@ class LADAAssigner(torch.nn.Module):
         l_cls = neg_sum[b, a] - neg[b, a, c] - self.alpha * (1 - pc).pow(self.gamma) * pc.log()
         del p, neg
         giou = bbox_iou(pd_bboxes[b, a], gt_bboxes[b, g], xywh=False, GIoU=True).view(-1)
+        prior = None
+        if self.prior_weight > 0:  # IoU of a gt sized box centred on the anchor
+            ox, oy = (ax[a] - cx[b, g]).abs(), (ay[a] - cy[b, g]).abs()
+            wb, hb = w[b, g], h[b, g]
+            inter = (wb - ox).clamp(min=0) * (hb - oy).clamp(min=0)
+            prior = self.prior_weight * inter / (2 * wb * hb - inter + eps)
+            giou = torch.maximum(giou, prior)
         dev = 2 * (ax[a] - cx[b, g]).abs() / w[b, g] + 2 * (ay[a] - cy[b, g]).abs() / h[b, g]
         cla = l_cls + self.reg_weight * (1 - giou) + self.dev_weight * (dev - 1).clamp(min=0)
         c1 = torch.ones_like(cla, dtype=torch.bool)
@@ -328,6 +340,8 @@ class LADAAssigner(torch.nn.Module):
         if self.soft_target and f.numel():
             if self.soft_target == "align":  # TAL target: s^0.5 * u^6, rescaled per gt so the best one gets its IoU
                 u = bbox_iou(pd_bboxes[b[f], a[f]], gt_bboxes[b[f], g[f]], xywh=False, CIoU=True).view(-1).clamp(min=0)
+                if prior is not None:
+                    u = torch.maximum(u, prior[f])
                 q = p_c[f].pow(0.5) * u.pow(6)
                 k = gkey[f]
                 qmax = torch.zeros(B * G, device=device).scatter_reduce(0, k, q, "amax")
@@ -335,6 +349,8 @@ class LADAAssigner(torch.nn.Module):
                 q = q * umax[k] / (qmax[k] + eps)
             else:
                 q = bbox_iou(pd_bboxes[b[f], a[f]], gt_bboxes[b[f], g[f]], xywh=False).view(-1).clamp(min=0)
+                if prior is not None:
+                    q = torch.maximum(q, prior[f])
             if self.target_floor > 0:  # objects whose positives all have a ~0 target would get no box loss weight
                 k = gkey[f]
                 best = torch.zeros(B * G, device=device).scatter_reduce(0, k, q, "amax")

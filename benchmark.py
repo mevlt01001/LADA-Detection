@@ -33,16 +33,18 @@ def train_one(job):
     from modules.ultralytics_trainer import TRAINERS
 
     trainer = TRAINERS.get(job["assigner"], DetectionTrainer)
-    if job.get("assigner_kwargs") or job.get("cls_loss", "bce") != "bce":  # a variant of LADA / LADA+
+    if job.get("tag"):  # a variant of LADA / LADA+
         trainer = type(trainer.__name__, (trainer,), {"assigner_kwargs": job.get("assigner_kwargs", {}),
-                                                      "cls_loss": job.get("cls_loss", "bce")})
+                                                      "cls_loss": job.get("cls_loss", "bce"),
+                                                      "box_floor": job.get("box_floor", 0.0),
+                                                      "prior_epochs": job.get("prior_epochs", 0)})
     t0 = time.time()
     metrics = YOLO(job["model"]).train(data=job["data"], epochs=job["epochs"], imgsz=job["imgsz"],
                                        batch=job["batch"], device=job["device"], workers=job["workers"],
                                        seed=job["seed"], deterministic=True, project=job["project"],
                                        name=job["name"], exist_ok=True, trainer=trainer, **job["extra"])
-    row = {k: job.get(k) for k in ("assigner", "tag", "assigner_kwargs", "cls_loss", "seed", "model", "data", "epochs",
-                                    "imgsz", "name")}
+    row = {k: job.get(k) for k in ("assigner", "tag", "assigner_kwargs", "cls_loss", "box_floor", "prior_epochs",
+                                    "seed", "model", "data", "epochs", "imgsz", "name")}
     row.update({k: float(metrics.results_dict[v]) for k, v in METRICS.items()})
     row["minutes"] = round((time.time() - t0) / 60, 2)
     Path(job["result"]).write_text(json.dumps(row))
@@ -94,7 +96,9 @@ def main():
     p.add_argument("--project", default="runs/benchmark")
     p.add_argument("--extra", default="{}", help="extra YOLO.train arguments as JSON, e.g. '{\"plots\": false}'")
     p.add_argument("--assigner-kwargs", default="{}", help="LADA / LADA+ arguments as JSON, e.g. '{\"c3k\": 30}'")
-    p.add_argument("--cls-loss", default="bce", choices=["bce", "vfl"], help="class loss of LADA / LADA+ runs")
+    p.add_argument("--cls-loss", default="bce", choices=["bce", "vfl", "qfl"], help="class loss of LADA / LADA+ runs")
+    p.add_argument("--box-floor", type=float, default=0.0, help="smallest box loss weight of a LADA / LADA+ positive")
+    p.add_argument("--prior-epochs", type=int, default=0, help="LADA / LADA+ prior IoU warm-up epochs")
     p.add_argument("--tag", default="", help="name of the variant, added to run names and the summary")
     p.add_argument("--summary", action="store_true", help="only print the table of saved results")
     p.add_argument("--job", help=argparse.SUPPRESS)
@@ -111,15 +115,17 @@ def main():
 
     model_name = Path(a.model).stem
     variant = json.loads(a.assigner_kwargs)
-    if (variant or a.cls_loss != "bce") and "tal" in a.assigners:
-        p.error("--assigner-kwargs and --cls-loss apply to lada and lada+ only")
-    if (variant or a.cls_loss != "bce") and not a.tag:
+    is_variant = bool(variant) or a.cls_loss != "bce" or a.box_floor > 0 or a.prior_epochs > 0
+    if is_variant and "tal" in a.assigners:
+        p.error("--assigner-kwargs, --cls-loss, --box-floor and --prior-epochs apply to lada and lada+ only")
+    if is_variant and not a.tag:
         p.error("name the variant with --tag")
     tag = f"_{a.tag}" if a.tag else ""
     queue = [dict(assigner=asg, seed=seed, model=a.model, data=a.data, epochs=a.epochs, imgsz=a.imgsz,
                   batch=a.batch, workers=a.workers, project=str(Path(a.project).resolve()),
                   name=f"{model_name}_{asg.replace('+', 'plus')}{tag}_s{seed}", extra=json.loads(a.extra),
-                  tag=a.tag, assigner_kwargs=variant, cls_loss=a.cls_loss)
+                  tag=a.tag, assigner_kwargs=variant, cls_loss=a.cls_loss, box_floor=a.box_floor,
+                  prior_epochs=a.prior_epochs)
              for seed in a.seeds for asg in a.assigners]
     running = {}  # slot -> (process, job, log); a device listed twice runs two jobs at once
     while queue or running:
