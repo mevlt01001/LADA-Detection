@@ -1,9 +1,10 @@
 """
-Trains the same model with Ultralytics' TaskAlignedAssigner (TAL) and with LADA on the same data and seeds, then
-prints mean ± std of the final validation metrics (best.pt).
+Trains the same model with Ultralytics' TaskAlignedAssigner (TAL), LADA+ and optionally LADA (as in the paper) on
+the same data and seeds, then prints mean ± std of the final validation metrics (best.pt).
 
     python benchmark.py --data dataset.yaml --model yolo11n.pt --epochs 50 --seeds 0 1 2
     python benchmark.py --data dataset.yaml --devices 0 1        # one run per GPU at a time (e.g. Kaggle T4 x2)
+    python benchmark.py --data dataset.yaml --assigners tal lada lada+
 
 Results are appended to <project>/results.jsonl, so an interrupted benchmark can be summarized with --summary.
 """
@@ -17,6 +18,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+ORDER = ["tal", "lada", "lada+"]
 METRICS = {"P": "metrics/precision(B)", "R": "metrics/recall(B)", "mAP50": "metrics/mAP50(B)",
            "mAP50-95": "metrics/mAP50-95(B)"}
 
@@ -27,9 +29,9 @@ def train_one(job):
     from ultralytics import YOLO
     from ultralytics.models.yolo.detect import DetectionTrainer
 
-    from modules.ultralytics_trainer import LADADetectionTrainer
+    from modules.ultralytics_trainer import TRAINERS
 
-    trainer = LADADetectionTrainer if job["assigner"] == "lada" else DetectionTrainer
+    trainer = TRAINERS.get(job["assigner"], DetectionTrainer)
     t0 = time.time()
     metrics = YOLO(job["model"]).train(data=job["data"], epochs=job["epochs"], imgsz=job["imgsz"],
                                        batch=job["batch"], device=job["device"], workers=job["workers"],
@@ -47,7 +49,7 @@ def summarize(path):
         print("no results yet")
         return
     print(f"\n{'assigner':<9}{'runs':>5}" + "".join(f"{k:>18}" for k in [*METRICS, "minutes"]))
-    for assigner in sorted({r["assigner"] for r in rows}, key=lambda a: a != "tal"):
+    for assigner in sorted({r["assigner"] for r in rows}, key=ORDER.index):
         rs = [r for r in rows if r["assigner"] == assigner]
         cells = []
         for k in [*METRICS, "minutes"]:
@@ -55,13 +57,15 @@ def summarize(path):
             sd = statistics.stdev(v) if len(v) > 1 else 0.0
             cells.append(f"{statistics.mean(v):.4f} ± {sd:.4f}" if k != "minutes" else f"{statistics.mean(v):.1f}")
         print(f"{assigner:<9}{len(rs):>5}" + "".join(f"{c:>18}" for c in cells))
-    seeds = {r["seed"] for r in rows if r["assigner"] == "tal"} & {r["seed"] for r in rows if r["assigner"] == "lada"}
-    if seeds:
-        by = {(r["assigner"], r["seed"]): r for r in rows}
+    by = {(r["assigner"], r["seed"]): r for r in rows}
+    for assigner in ORDER[1:]:
+        seeds = sorted({s for a, s in by if a == "tal"} & {s for a, s in by if a == assigner})
+        if not seeds:
+            continue
         print()
         for k in METRICS:
-            d = [by["lada", s][k] - by["tal", s][k] for s in sorted(seeds)]
-            print(f"LADA - TAL {k:<9} per seed: " + ", ".join(f"{x:+.4f}" for x in d))
+            d = [by[assigner, s][k] - by["tal", s][k] for s in seeds]
+            print(f"{assigner} - tal {k:<9} per seed: " + ", ".join(f"{x:+.4f}" for x in d))
 
 
 def main():
@@ -73,7 +77,7 @@ def main():
     p.add_argument("--batch", type=int, default=16)
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--seeds", type=int, nargs="+", default=[0])
-    p.add_argument("--assigners", nargs="+", default=["tal", "lada"], choices=["tal", "lada"])
+    p.add_argument("--assigners", nargs="+", default=["tal", "lada+"], choices=ORDER)
     p.add_argument("--devices", nargs="+", default=["0"], help="one concurrent run per device, e.g. 0 1 or cpu")
     p.add_argument("--project", default="runs/benchmark")
     p.add_argument("--extra", default="{}", help="extra YOLO.train arguments as JSON, e.g. '{\"plots\": false}'")
@@ -93,7 +97,7 @@ def main():
     model_name = Path(a.model).stem
     queue = [dict(assigner=asg, seed=seed, model=a.model, data=a.data, epochs=a.epochs, imgsz=a.imgsz,
                   batch=a.batch, workers=a.workers, project=str(Path(a.project).resolve()),
-                  name=f"{model_name}_{asg}_s{seed}", extra=json.loads(a.extra))
+                  name=f"{model_name}_{asg.replace('+', 'plus')}_s{seed}", extra=json.loads(a.extra))
              for seed in a.seeds for asg in a.assigners]
     running = {}  # slot -> (process, job, log); a device listed twice runs two jobs at once
     while queue or running:
