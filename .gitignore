@@ -1,18 +1,20 @@
-*.onnx
-*.pt
-*.engine
-__pycache__/
-*demo*
-*.mp4*
-*.png*
-*.jpg*
-*.jpeg*
-average_precision/
-*.pdf
-train_head.py
-.vscode/
-dataset/
+# training outputs and weights
 runs/
+*.pt
+*.onnx
+*.engine
 
-# README figures
+# datasets downloaded by Ultralytics
+datasets/
+
+# images and videos written by predict or the figure scripts (README figures live in assets/)
+*.png
+*.jpg
+*.jpeg
+*.mp4
 !assets/*
+
+# Python and editors
+__pycache__/
+.pytest_cache/
+.vscode/
