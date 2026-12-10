@@ -24,7 +24,7 @@ def apply_assigner(model, assigner="lada+", verbose: bool = True, **kwargs):
     Replaces the TaskAlignedAssigner of an Ultralytics detection model's loss with LADA+ ("lada+", default), LADA as
     in the paper ("lada") or an assigner class with the same interface. Extra keyword arguments are passed to the
     assigner. Returns the new criterion. Used by the trainers below and by `modules.visualize`; train through
-    `trainer=LADADetectionTrainer` or `trainer=LADAPlusDetectionTrainer`.
+    `trainer=LADADetectionTrainer`.
     """
     cls = _assigner_cls(assigner)
     model = de_parallel(model)
@@ -56,7 +56,7 @@ def _attach(trainer, assigner, verbose: bool = True, **kwargs):
 
 class LADADetectionTrainer(DetectionTrainer):
     """
-    Standard Ultralytics `DetectionTrainer` whose loss uses `LADAAssigner` (LADA as in the paper) instead of
+    Standard Ultralytics `DetectionTrainer` whose loss uses `LADAPlusAssigner` (LADA+) instead of
     `TaskAlignedAssigner`. Dataloader, augmentation, AMP, EMA, validation (mAP), checkpoints (`best.pt`, `last.pt`)
     are untouched, so the resulting weights are ordinary Ultralytics checkpoints.
 
@@ -67,13 +67,13 @@ class LADADetectionTrainer(DetectionTrainer):
         model = YOLO("runs/detect/train/weights/best.pt")  # loads without this repository
         model.export(format="onnx")
 
-    The assigner is set by class attributes: `assigner` ("lada", "lada+" or an assigner class) and
+    The assigner is set by class attributes: `assigner` ("lada+", "lada" or an assigner class) and
     `assigner_kwargs` (its arguments). Subclass to change them:
 
-        class MyTrainer(LADAPlusDetectionTrainer):
+        class MyTrainer(LADADetectionTrainer):
             assigner_kwargs = {"c3k": 30}
     """
-    assigner = "lada"
+    assigner = "lada+"
     assigner_kwargs = {}
 
     def _setup_train(self, *args, **kwargs):
@@ -85,9 +85,9 @@ class LADADetectionTrainer(DetectionTrainer):
         return super().validate()
 
 
-class LADAPlusDetectionTrainer(LADADetectionTrainer):
-    """`LADADetectionTrainer` with `LADAPlusAssigner` (LADA+)."""
-    assigner = "lada+"
+class LADAPaperDetectionTrainer(LADADetectionTrainer):
+    """`LADADetectionTrainer` with `LADAAssigner`, LADA as in the paper. The reference for `benchmark.py`."""
+    assigner = "lada"
 
 
-TRAINERS = {"lada": LADADetectionTrainer, "lada+": LADAPlusDetectionTrainer}
+TRAINERS = {"lada+": LADADetectionTrainer, "lada": LADAPaperDetectionTrainer}

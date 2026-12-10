@@ -251,3 +251,11 @@ def test_unknown_assigner():
 
     with pytest.raises(ValueError):
         apply_assigner(None, "atss")
+
+
+def test_trainers_use_lada_plus_by_default():
+    from modules.ultralytics_trainer import TRAINERS, LADADetectionTrainer, LADAPaperDetectionTrainer, _assigner_cls
+
+    assert _assigner_cls(LADADetectionTrainer.assigner) is LADAPlusAssigner
+    assert _assigner_cls(LADAPaperDetectionTrainer.assigner) is LADAAssigner
+    assert TRAINERS["lada+"] is LADADetectionTrainer and TRAINERS["lada"] is LADAPaperDetectionTrainer
