@@ -259,3 +259,159 @@ def test_trainers_use_lada_plus_by_default():
     assert _assigner_cls(LADADetectionTrainer.assigner) is LADAPlusAssigner
     assert _assigner_cls(LADAPaperDetectionTrainer.assigner) is LADAAssigner
     assert TRAINERS["lada+"] is LADADetectionTrainer and TRAINERS["lada"] is LADAPaperDetectionTrainer
+
+
+def _random_batch(seed=0, B=2, G=6, imgsz=320, nc=4):
+    torch.manual_seed(seed)
+    strides = [8, 16, 32]
+    feats = [torch.zeros(1, 1, imgsz // s, imgsz // s) for s in strides]
+    anc, st = make_anchors(feats, torch.tensor(strides, dtype=torch.float), 0.5)
+    anc = anc * st
+    A = anc.shape[0]
+    scores = torch.rand(B, A, nc) * 0.5
+    wh = torch.rand(B, A, 2) * 60 + 4
+    pd = torch.cat([anc - wh / 2, anc + wh / 2], -1)
+    c = torch.rand(B, G, 2) * imgsz
+    s = torch.rand(B, G, 1) * 120 + 3
+    gt = torch.cat([c - s / 2, c + s / 2], -1).clamp(0, imgsz)
+    labels = torch.randint(0, nc, (B, G, 1)).float()
+    mask = torch.ones(B, G, 1)
+    return strides, nc, (scores, pd, anc, labels, gt, mask)
+
+
+def test_dynamic_k_every_gt_positive_and_bounded():
+    strides, nc, args = _random_batch()
+    asg = LADAPlusAssigner(strides, nc, select="dynamic_k")
+    _, _, _, fg, idx = asg(*args)
+    B, G = args[4].shape[:2]
+    for b in range(B):
+        n = torch.bincount(idx[b][fg[b]], minlength=G)
+        assert (n >= 1).all() and (n <= asg.c3k).all()
+
+
+def test_dynamic_k_uses_iou_sum():
+    """With perfect predictions (IoU 1) k = min(dk_topq, |C3|); with no overlap k = 1."""
+    strides, nc, (scores, pd, anc, labels, gt, mask) = _random_batch(G=1, B=1)
+    gt[0, 0] = torch.tensor([100., 100., 220., 220.])
+    good = gt[0, 0].expand_as(pd[0]).clone().unsqueeze(0)
+    far = torch.tensor([0., 0., 2., 2.]).expand_as(pd[0]).clone().unsqueeze(0)
+    asg = LADAAssigner(strides, nc, select="dynamic_k", dk_topq=5)
+    assert int(asg(scores, good, anc, labels, gt, mask)[3].sum()) == 5
+    assert int(asg(scores, far, anc, labels, gt, mask)[3].sum()) == 1
+
+
+def test_target_floor_gives_every_gt_box_weight():
+    strides, nc, (scores, pd, anc, labels, gt, mask) = _random_batch(seed=1)
+    far = torch.tensor([0., 0., 2., 2.]).expand_as(pd).clone()  # no overlap: align targets are all 0
+    plain = LADAPlusAssigner(strides, nc)(scores, far, anc, labels, gt, mask)
+    floor = LADAPlusAssigner(strides, nc, target_floor=0.1)(scores, far, anc, labels, gt, mask)
+    assert plain[2].sum() == 0
+    w = floor[2].sum(-1)
+    assert torch.allclose(w[floor[3]], torch.full_like(w[floor[3]], 0.1))
+    good = LADAPlusAssigner(strides, nc)(*_random_batch(seed=1)[2])
+    same = LADAPlusAssigner(strides, nc, target_floor=1e-6)(*_random_batch(seed=1)[2])
+    assert torch.equal(good[3], same[3])
+
+
+def test_varifocal_class_loss_backward():
+    from ultralytics import YOLO
+    from ultralytics.cfg import get_cfg
+
+    from modules.ultralytics_trainer import VarifocalBCE, apply_assigner
+
+    model = YOLO("yolo11n.yaml").model
+    model.args = get_cfg()
+    apply_assigner(model, "lada+", verbose=False, cls_loss="vfl")
+    assert isinstance(model.criterion.bce, VarifocalBCE)
+    model.train()
+    batch = {"img": torch.rand(2, 3, 320, 320), "batch_idx": torch.tensor([0., 1.]),
+             "cls": torch.tensor([[1.], [2.]]), "bboxes": torch.tensor([[0.5, 0.5, 0.3, 0.4], [0.3, 0.3, 0.1, 0.1]])}
+    loss, _ = model.loss(batch)
+    loss.sum().backward()
+    assert torch.isfinite(loss).all()
+
+
+def _yolo_batch():
+    return {"img": torch.rand(2, 3, 320, 320), "batch_idx": torch.tensor([0., 1.]),
+            "cls": torch.tensor([[1.], [2.]]), "bboxes": torch.tensor([[0.5, 0.5, 0.3, 0.4], [0.3, 0.3, 0.1, 0.1]])}
+
+
+def test_quality_focal_loss():
+    from modules.ultralytics_trainer import QualityFocalBCE
+
+    logits = torch.tensor([0.0, 2.0, -3.0])
+    target = torch.sigmoid(logits)
+    assert torch.allclose(QualityFocalBCE()(logits, target), torch.zeros(3), atol=1e-6)  # calibrated: no loss
+    bce = torch.nn.BCEWithLogitsLoss(reduction="none")
+    t = torch.tensor([1.0, 0.0, 0.5])
+    assert torch.allclose(QualityFocalBCE(beta=0)(logits, t), bce(logits, t))
+
+
+def test_box_floor_changes_box_weights_only():
+    from ultralytics import YOLO
+    from ultralytics.cfg import get_cfg
+
+    from modules.ultralytics_trainer import FlooredBboxLoss, apply_assigner
+
+    losses = []
+    for floor in (0.0, 1.0):
+        torch.manual_seed(0)
+        model = YOLO("yolo11n.yaml").model
+        model.args = get_cfg()
+        apply_assigner(model, "lada+", verbose=False, box_floor=floor, cls_loss="qfl")
+        assert isinstance(model.criterion.bbox_loss, FlooredBboxLoss) == (floor > 0)
+        model.train()
+        torch.manual_seed(0)
+        loss, items = model.loss(_yolo_batch())
+        loss.sum().backward()
+        losses.append(items)
+    plain, floored = losses
+    assert all(torch.isfinite(v) for v in floored.values())
+    assert plain["cls_loss"] == floored["cls_loss"]  # class loss unchanged
+    assert floored["box_loss"] > plain["box_loss"]  # every positive's box weight raised to 1
+
+
+def test_prior_weight():
+    strides, nc, (scores, pd, anc, labels, gt, mask) = _random_batch(seed=2)
+    far = torch.tensor([0., 0., 2., 2.]).expand_as(pd).clone()  # no overlap: align targets are all 0
+    plain = LADAPlusAssigner(strides, nc)(scores, far, anc, labels, gt, mask)
+    warm = LADAPlusAssigner(strides, nc, prior_weight=1.0)(scores, far, anc, labels, gt, mask)
+    assert plain[2].sum() == 0 and warm[2].sum() > 0
+    w = warm[2].sum(-1)[warm[3]]
+    assert (w > 0).all() and (w <= 1).all()
+    off = LADAPlusAssigner(strides, nc, prior_weight=0.0)(*_random_batch(seed=2)[2])
+    ref = LADAPlusAssigner(strides, nc)(*_random_batch(seed=2)[2])
+    assert all(torch.equal(x, y) for x, y in zip(off, ref))
+
+
+def test_prior_epochs_fade():
+    from modules.ultralytics_trainer import LADADetectionTrainer
+
+    t = LADADetectionTrainer.__new__(LADADetectionTrainer)
+    t.prior_epochs = 4
+    weights = []
+    for t.epoch in range(6):
+        weights.append(t._prior_weight())
+    assert weights == [1.0, 0.75, 0.5, 0.25, 0.0, 0.0]
+
+
+def test_soft_class_cost():
+    strides, nc, args = _random_batch(seed=3, G=8)
+    asg = LADAPlusAssigner(strides, nc, cls_cost="soft")
+    _, _, scores, fg, idx = asg(*args)
+    B, G = args[4].shape[:2]
+    for b in range(B):
+        assert (torch.bincount(idx[b][fg[b]], minlength=G) >= 1).all()  # LADA+ still keeps every gt
+    assert "cls_cost=soft" in asg.extra_repr()
+    with pytest.raises(AssertionError):
+        LADAPlusAssigner(strides, nc, cls_cost="other")
+
+
+def test_dynamic_k_min():
+    """With no overlap k = 1, or dk_min."""
+    strides, nc, (scores, pd, anc, labels, gt, mask) = _random_batch(G=1, B=1)
+    gt[0, 0] = torch.tensor([100., 100., 220., 220.])
+    far = torch.tensor([0., 0., 2., 2.]).expand_as(pd[0]).clone().unsqueeze(0)
+    asg = LADAAssigner(strides, nc, select="dynamic_k", dk_min=4)
+    assert int(asg(scores, far, anc, labels, gt, mask)[3].sum()) == 4
+    assert "dk_min=4" in asg.extra_repr()
