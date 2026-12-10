@@ -16,7 +16,7 @@ limitations):
 | Dataset | Objects | LADA+ vs TAL |
 |---|---|---|
 | [Construction-PPE](https://docs.ultralytics.com/datasets/detect/construction-ppe) | mostly small: 31% are under 16 px* | **mAP50 0.669 → 0.680** (higher in all 5 paired runs, YOLO11n and YOLOv8n), recall 0.613 → 0.626, mAP50-95 unchanged (0.456) |
-| [African Wildlife](https://docs.ultralytics.com/datasets/detect/african-wildlife) | large: median 184 px*, none under 16 px | **lower**: mAP50 0.944 → 0.935, mAP50-95 0.771 → 0.765 |
+| [African Wildlife](https://docs.ultralytics.com/datasets/detect/african-wildlife) | large: median 184 px*, none under 16 px | **lower**: mAP50 0.944 → 0.934, mAP50-95 0.771 → 0.765 |
 
 \* Longer side of the labeled box on the 416 × 416 network input (see [Setup](#setup)).
 
@@ -238,9 +238,9 @@ Large animals: no object under 16 px, and 90% at least 64 px long. YOLO11n:
 | Assigner | Seeds | mAP50 | mAP50-95 | Precision | Recall |
 |---|---|---|---|---|---|
 | TAL (Ultralytics default) | 4 | **0.944** ± 0.007 | **0.771** ± 0.008 | 0.934 | **0.881** |
-| **LADA+** | 3 | 0.935 ± 0.006 | 0.765 ± 0.006 | **0.936** | 0.877 |
+| **LADA+** | 4 | 0.934 ± 0.006 | 0.765 ± 0.005 | **0.935** | 0.873 |
 
-- **LADA+ is below TAL** by 0.9 points in mAP50 (in all 3 paired seeds) and 0.6 in mAP50-95 (in 2 of 3). The
+- **LADA+ is below TAL** by 1.0 point in mAP50 (in all 4 paired seeds) and 0.6 in mAP50-95 (in 2 of 4). The
   spread between seeds is large: TAL's mAP50-95 ranges from 0.764 to 0.782.
 - **Why it does not help here:** the per-object guarantee and the small-object enlargement carry LADA+'s gain on
   Construction-PPE. On this dataset they have nothing to do, because TAL already gives every animal positives.
@@ -328,12 +328,12 @@ Only `dynamic_k` beat LADA+, so it was trained with more seeds and on the second
 |---|---|---|---|
 | Construction-PPE, YOLO11n, 3 seeds | 0.669 / 0.456 | 0.680 / 0.456 | **0.681** / **0.459** |
 | Construction-PPE, YOLOv8n, 2 seeds | 0.671 / 0.454 | **0.683** / 0.455 | 0.681 / **0.456** |
-| African Wildlife, YOLO11n, 4 seeds | **0.944** / **0.771** | 0.935 / 0.765 (3 seeds) | 0.935 / 0.762 |
+| African Wildlife, YOLO11n, 4 seeds | **0.944** / **0.771** | 0.934 / 0.765 | 0.935 / 0.762 |
 
 *mAP50 / mAP50-95, mean over seeds.*
 
 On Construction-PPE, `dynamic_k` has a higher mAP50-95 than both TAL and LADA+ in all 5 paired runs, but by only 0.05
-to 0.55 points. On African Wildlife it is below TAL in 3 of 4 seeds and no better than LADA+. It therefore stays an
+to 0.55 points. On African Wildlife its mAP50-95 is below TAL's in 3 of 4 seeds and not above LADA+'s in any. It therefore stays an
 option, not the default.
 
 - **Class losses:** VFL and QFL scale the class loss down a lot, and the Ultralytics loss gains are tuned for BCE, so
