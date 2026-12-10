@@ -20,7 +20,9 @@ limitations):
 
 \* Longer side of the labeled box on the 416 × 416 network input (see [Setup](#setup)).
 
-LADA+ helps on datasets with many small objects; on datasets of large objects, TAL remains the better choice.
+LADA+ helps on datasets with many small objects; on datasets of large objects it is below TAL. The option
+`reg_weight=3` (twice the weight of the box term in LADA's cost) closes most of that gap and keeps the gain on small
+objects (see [Experimental options](#experimental-options)).
 LADA implemented as in the paper scores below TAL on Construction-PPE (mAP50 0.658, mAP50-95 0.431). On a trained
 model it leaves 14% of the objects without any positive anchor point, while LADA+ leaves 1 of 2961. Training time is
 unchanged.
@@ -237,16 +239,20 @@ Large animals: no object under 16 px, and 90% at least 64 px long. YOLO11n:
 
 | Assigner | Seeds | mAP50 | mAP50-95 | Precision | Recall |
 |---|---|---|---|---|---|
-| TAL (Ultralytics default) | 4 | **0.944** ± 0.007 | **0.771** ± 0.008 | 0.934 | **0.881** |
-| **LADA+** | 4 | 0.934 ± 0.006 | 0.765 ± 0.005 | **0.935** | 0.873 |
+| TAL (Ultralytics default) | 4 | **0.944** ± 0.007 | **0.771** ± 0.008 | 0.934 | 0.881 |
+| **LADA+** | 4 | 0.934 ± 0.006 | 0.765 ± 0.005 | 0.935 | 0.873 |
+| LADA+ with `reg_weight=3` | 4 | 0.942 ± 0.011 | **0.771** ± 0.008 | **0.947** | **0.884** |
 
 - **LADA+ is below TAL** by 1.0 point in mAP50 (in all 4 paired seeds) and 0.6 in mAP50-95 (in 2 of 4). The
   spread between seeds is large: TAL's mAP50-95 ranges from 0.764 to 0.782.
 - **Why it does not help here:** the per-object guarantee and the small-object enlargement carry LADA+'s gain on
   Construction-PPE. On this dataset they have nothing to do, because TAL already gives every animal positives.
 - **What we checked:** LADA+ gives these objects about as many positives as TAL, from the same grid levels. What
-  remains different is which anchor points are chosen, and the cost that ranks them. We have not found which part of
-  that costs the accuracy.
+  remains different is which anchor points are chosen, and the cost that ranks them.
+- **What closes the gap:** doubling the weight of the box (GIoU) term in CLA, from the paper's 1.5 to 3
+  (`reg_weight=3`), so that box quality counts more when candidates are ranked. LADA+ is then level with TAL here and
+  above default LADA+ in 3 of 4 seeds, in both metrics. On Construction-PPE it keeps LADA+'s result (see
+  [Experimental options](#experimental-options)).
 
 ### Objects left without a positive
 
@@ -316,25 +322,32 @@ and compared with LADA+ (mAP50 0.679, mAP50-95 0.456):
 | `select="dynamic_k", dk_min=3` | the same, with at least 3 positives | 0.678 | 0.457 |
 | `box_floor=0.1` | box loss weight of a positive at least 0.1, class target unchanged ([DDOD](https://arxiv.org/abs/2107.02963)) | 0.683 | 0.456 |
 | `dynamic_k` and `box_floor=0.1` | both | 0.675 | 0.455 |
+| `reg_weight=3` | GIoU term of CLA weighted 3 instead of the paper's 1.5, so box quality counts more in the ranking | 0.678 | 0.453 |
 | `cls_cost="soft"` | soft class cost in CLA ([RTMDet](https://arxiv.org/abs/2212.07784)) | 0.677 | 0.450 |
 | `c2k=13, c3k=30` | more candidates per level and overall | 0.673 | 0.450 |
 | `prior_epochs=5` | in the first 5 epochs, candidates also count as overlapping by the IoU of an object-sized box centered on the anchor point; this help fades out to zero (warm-up as in TOOD and [PP-YOLOE](https://arxiv.org/abs/2203.16250)) | 0.679 | 0.448 |
 | `cls_loss="vfl"` | varifocal class loss ([VFNet](https://arxiv.org/abs/2008.13367)) | 0.527 | 0.353 |
 | `cls_loss="qfl"` | quality focal class loss ([GFL](https://arxiv.org/abs/2006.04388)) | stopped at epoch 18: 0.367 mAP50-95 (LADA+: 0.429) | |
 
-Only `dynamic_k` beat LADA+, so it was trained with more seeds and on the second dataset:
+Two options were trained with more seeds and on the second dataset: `dynamic_k`, the only one above LADA+ in this
+screen, and `reg_weight=3`, tried after the African Wildlife results:
 
-| Setting | TAL | LADA+ | LADA+ with `dynamic_k` |
-|---|---|---|---|
-| Construction-PPE, YOLO11n, 3 seeds | 0.669 / 0.456 | 0.680 / 0.456 | **0.681** / **0.459** |
-| Construction-PPE, YOLOv8n, 2 seeds | 0.671 / 0.454 | **0.683** / 0.455 | 0.681 / **0.456** |
-| African Wildlife, YOLO11n, 4 seeds | **0.944** / **0.771** | 0.934 / 0.765 | 0.935 / 0.762 |
+| Setting | TAL | LADA+ | LADA+ with `dynamic_k` | LADA+ with `reg_weight=3` |
+|---|---|---|---|---|
+| Construction-PPE, YOLO11n, 3 seeds | 0.669 / 0.456 | 0.680 / 0.456 | **0.681** / **0.459** | **0.681** / 0.457 |
+| Construction-PPE, YOLOv8n, 2 seeds | 0.671 / 0.454 | **0.683** / 0.455 | 0.681 / **0.456** | – |
+| African Wildlife, YOLO11n, 4 seeds | **0.944** / **0.771** | 0.934 / 0.765 | 0.935 / 0.762 | 0.942 / **0.771** |
 
 *mAP50 / mAP50-95, mean over seeds.*
 
 On Construction-PPE, `dynamic_k` has a higher mAP50-95 than both TAL and LADA+ in all 5 paired runs, but by only 0.05
-to 0.55 points. On African Wildlife its mAP50-95 is below TAL's in 3 of 4 seeds and not above LADA+'s in any. It therefore stays an
-option, not the default.
+to 0.55 points. On African Wildlife its mAP50-95 is below TAL's in 3 of 4 seeds and not above LADA+'s in any. It
+therefore stays an option, not the default.
+
+`reg_weight=3` is the only option that is at least as good as LADA+ on both datasets. On Construction-PPE it matches
+LADA+, with mAP50 above TAL in all 3 seeds; on African Wildlife it is level with TAL and above LADA+ in 3 of 4 seeds.
+Its differences to LADA+ are within the spread between seeds, so it is not the default, but it is the first option to
+try on a dataset of mostly large objects.
 
 - **Class losses:** VFL and QFL scale the class loss down a lot, and the Ultralytics loss gains are tuned for BCE, so
   both lose badly as they are; they would need their own loss gain.
@@ -345,8 +358,8 @@ the others are assigner arguments:
 
 ```python
 class MyTrainer(LADADetectionTrainer):
-    assigner_kwargs = {"select": "dynamic_k"}
-    box_floor = 0.1
+    assigner_kwargs = {"reg_weight": 3.0}  # an assigner argument
+    box_floor = 0.1                        # a trainer attribute
 ```
 
 ## Reproducing the results
