@@ -15,6 +15,7 @@ mAP50). On datasets of large objects it is about 1 point below TAL; there, use t
 - [Options](#options)
 - [Reproducing](#reproducing)
 - [Citation](#citation)
+- [License](#license)
 
 ## Quick start
 
@@ -205,3 +206,8 @@ on which LADA builds; and [Ultralytics YOLO](https://github.com/ultralytics/ultr
 options are cited in [docs/experiments.md](docs/experiments.md#options-tried).
 
 Datasets: Ultralytics Construction-PPE and African Wildlife datasets, CC BY 4.0.
+
+## License
+
+This repository is licensed under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0), the license of
+Ultralytics, on which it builds.
