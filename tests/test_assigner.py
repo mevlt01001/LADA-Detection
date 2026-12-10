@@ -347,6 +347,11 @@ def test_quality_focal_loss():
     assert torch.allclose(QualityFocalBCE(beta=0)(logits, t), bce(logits, t))
 
 
+def _loss_items(items):
+    """Loss items as a dict: newer Ultralytics returns a dict, 8.4.0 a tensor of box, cls and dfl loss."""
+    return items if isinstance(items, dict) else dict(zip(("box_loss", "cls_loss", "dfl_loss"), items))
+
+
 def test_box_floor_changes_box_weights_only():
     from ultralytics import YOLO
     from ultralytics.cfg import get_cfg
@@ -364,7 +369,7 @@ def test_box_floor_changes_box_weights_only():
         torch.manual_seed(0)
         loss, items = model.loss(_yolo_batch())
         loss.sum().backward()
-        losses.append(items)
+        losses.append(_loss_items(items))
     plain, floored = losses
     assert all(torch.isfinite(v) for v in floored.values())
     assert plain["cls_loss"] == floored["cls_loss"]  # class loss unchanged
