@@ -101,7 +101,9 @@ class LADAAssigner(torch.nn.Module):
                 + (f", select={self.select}" if self.select != "dlt" else "")
                 + (f", dk_min={self.dk_min}" if self.select == "dynamic_k" and self.dk_min != 1 else "")
                 + (f", target_floor={self.target_floor}" if self.target_floor else "")
-                + (f", cls_cost={self.cls_cost}" if self.cls_cost != "focal" else ""))
+                + (f", cls_cost={self.cls_cost}" if self.cls_cost != "focal" else "")
+                + (f", reg_weight={self.reg_weight}" if self.reg_weight != 1.5 else "")
+                + (f", dev_weight={self.dev_weight}" if self.dev_weight != 1.0 else ""))
 
     def _levels(self, anc_points: torch.Tensor):
         """Per-level (start, end) anchor index and per-anchor stride. Anchors are ordered level by level."""
