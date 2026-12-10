@@ -23,7 +23,8 @@ def apply_assigner(model, assigner="lada+", verbose: bool = True, **kwargs):
     """
     Replaces the TaskAlignedAssigner of an Ultralytics detection model's loss with LADA+ ("lada+", default), LADA as
     in the paper ("lada") or an assigner class with the same interface. Extra keyword arguments are passed to the
-    assigner. Returns the new criterion.
+    assigner. Returns the new criterion. Used by the trainers below and by `modules.visualize`; train through
+    `trainer=LADADetectionTrainer` or `trainer=LADAPlusDetectionTrainer`.
     """
     cls = _assigner_cls(assigner)
     model = de_parallel(model)
@@ -60,7 +61,11 @@ class LADADetectionTrainer(DetectionTrainer):
     are untouched, so the resulting weights are ordinary Ultralytics checkpoints.
 
         model = YOLO("yolo11n.pt")
-        model.train(data="dataset.yaml", trainer=LADADetectionTrainer)
+        model.train(data="dataset.yaml", epochs=100, batch=24, imgsz=640, trainer=LADADetectionTrainer)
+        model.predict("image.jpg")
+
+        model = YOLO("runs/detect/train/weights/best.pt")  # loads without this repository
+        model.export(format="onnx")
 
     The assigner is set by class attributes: `assigner` ("lada", "lada+" or an assigner class) and
     `assigner_kwargs` (its arguments). Subclass to change them:
@@ -86,20 +91,3 @@ class LADAPlusDetectionTrainer(LADADetectionTrainer):
 
 
 TRAINERS = {"lada": LADADetectionTrainer, "lada+": LADAPlusDetectionTrainer}
-
-
-def enable_assigner(model, assigner="lada+", **kwargs):
-    """
-    Attaches LADA+ ("lada+", default) or LADA ("lada") to a plain `YOLO` object through Ultralytics callbacks, so
-    `model.train(...)` needs no extra argument. Extra keyword arguments are passed to the assigner. Returns the same
-    `model`.
-
-        model = enable_assigner(YOLO("yolo11n.pt"))
-        model.train(data="dataset.yaml", epochs=100)
-
-    Note: callbacks are not carried to DDP (multi-GPU) subprocesses; use `trainer=LADAPlusDetectionTrainer` there.
-    """
-    cls = _assigner_cls(assigner)
-    model.add_callback("on_train_start", lambda trainer: _attach(trainer, cls, **kwargs))
-    model.add_callback("on_train_epoch_end", lambda trainer: _attach(trainer, cls, verbose=False, **kwargs))
-    return model
