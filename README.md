@@ -15,6 +15,7 @@ mAP50). On datasets of large objects it is about 1 point below TAL; there, use t
 - [Options](#options)
 - [Reproducing](#reproducing)
 - [Citation](#citation)
+- [License](#license)
 
 ## Quick start
 
@@ -39,7 +40,8 @@ model.export(format="onnx")
 
 - Run it from the repository root, so that `modules` can be imported.
 - Any dataset in the Ultralytics format works.
-- Tested with Python 3.13, PyTorch 2.15 and Ultralytics 8.4.231. Older Ultralytics versions are untested.
+- Needs Ultralytics 8.4 or newer. Tested with Python 3.13, PyTorch 2.15 and Ultralytics 8.4.231; a short training
+  run was also checked with 8.4.0.
 - The training log prints `LADAPlusAssigner enabled (...)` to confirm the assigner.
 
 **Supported models:** detection models that use Ultralytics' `v8DetectionLoss`.
@@ -125,7 +127,8 @@ LADA was built for FCOS-style detectors. LADA+ keeps its cost and selection, and
 On Construction-PPE, with the same trained model, LADA leaves 14% of the objects without any positive and TAL 7%.
 LADA+ leaves 1 of 2961.
 
-![Positives of TAL, LADA and LADA+ on one image](assets/assignment_comparison.jpg)
+<img src="assets/assignment_comparison.jpg" width="560" alt="Positives of TAL, LADA and LADA+ on one image">
+
 *Positive anchor points of each assigner on one validation image, colored by object. Red crossed boxes are objects
 without a positive: 13 of 37 for TAL, 25 for LADA, 0 for LADA+. Image: Ultralytics Construction-PPE dataset
 (CC BY 4.0), cropped and annotated.*
@@ -205,3 +208,8 @@ on which LADA builds; and [Ultralytics YOLO](https://github.com/ultralytics/ultr
 options are cited in [docs/experiments.md](docs/experiments.md#options-tried).
 
 Datasets: Ultralytics Construction-PPE and African Wildlife datasets, CC BY 4.0.
+
+## License
+
+This repository is licensed under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0), the license of
+Ultralytics, on which it builds.
