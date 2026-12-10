@@ -1,51 +1,89 @@
-import math
 import torch
 from ultralytics.utils.metrics import bbox_iou
 
 
 class LADAAssigner(torch.nn.Module):
     """
-    Drop-in replacement of `ultralytics.utils.tal.TaskAlignedAssigner` that uses
-    LADA (https://doi.org/10.3390/s23146306) to select positive anchors.
-    Everything is batched over [B, G, A] (batch, max gt count, anchors); there are no per-image / per-gt python loops.
+    Lightweight Anchor Dynamic Assignment (LADA, https://doi.org/10.3390/s23146306) as described in the paper, for
+    Ultralytics detection models. Drop-in replacement of `ultralytics.utils.tal.TaskAlignedAssigner`, batched over
+    images and gt boxes.
 
-    Steps (per image, per gt):
-        C1: anchors inside EPCP area (gt box scaled by sqrt(stride/max_stride)) or in the cell holding the gt center
-        C2: best `c2k` anchors (lowest CLA) for each stride. An anchor claimed by several gts goes to the lowest CLA one.
-        C3: best `c3k` anchors over all strides
-        Final: C3 anchors whose CLA is not above the C3 mean (DLT)
-    CLA = focal class loss + 1.5 * GIoU loss + deviation loss
+    For every gt box:
+        0. Preliminary matching (Sec. 3.4, as in PAA/ATSS): each anchor gets a square box of side
+           `anchor_scale * stride` and belongs to the gt, of all gts in the image, whose box has the largest IoU
+           with it. Pairs with IoU < `iou_thr` are dropped. As in PAA's max IoU matching, a gt also keeps its
+           highest IoU candidates (low quality matches), so small gts are not dropped entirely.
+        1. C1, EPCP (Eq. 1-2): anchors inside the gt box and inside a center region with the gt's aspect ratio whose
+           short side is 2 * r * stride.
+        2. CLA (Eq. 3-7): focal class loss + λ1 * GIoU loss + λ2 * deviation loss of the current predictions.
+        3. C2: `c2k` lowest CLA anchors per pyramid level. C3: `c3k` lowest CLA anchors of C2.
+        4. DLT: C3 anchors with CLA below the C3 mean are positives, with class target 1. The lowest CLA one is
+           always kept (when all C3 CLAs are equal, e.g. a single candidate, none would be below the mean).
+
+    `LADAPlusAssigner` (LADA+) changes four of these steps; its options (`soft_target`, `min_size`, `match`,
+    `keep_all_gts`) are available here too.
 
     Args:
         strides (list[float]): model strides, e.g. [8, 16, 32]
         nc (int): number of classes
-        c2k (int): top-k per stride
-        c3k (int): top-k over all strides
-        soft_target (bool): True: target score = IoU(pred, gt) (like TAL), False: hard 1.0
+        c2k (int): k, candidates kept per level
+        c3k (int): m, candidates kept over all levels
+        soft_target (bool | str): False: class target 1 (paper), True: IoU(pred, gt), "align": TAL's normalized
+            alignment metric (s^0.5 * u^6 scaled so a gt's best positive gets its best CIoU)
+        r (float): EPCP radius in strides
+        anchor_scale (float): side of the preliminary anchor box in strides
+        iou_thr (float): preliminary matching IoU threshold
+        reg_weight (float): λ1, weight of the GIoU loss in CLA
+        dev_weight (float): λ2, weight of the deviation loss in CLA
+        min_size (float): if > 0, gt sides are enlarged to at least max(stride, min_size) pixels for the C1 inside
+            test (paper: 0, no enlargement)
+        match (str): "iou": an anchor belongs to the gt whose box has the largest IoU with its anchor box (paper),
+            "cla": every gt keeps its candidates, an anchor positive for several gts goes to the lowest CLA one
+        keep_all_gts (bool): no gt is left without positives: a gt that loses all candidates in step 0 keeps them
+            and on shared anchors every gt keeps at least one (paper: False)
+        dlt_std (float): DLT threshold is mean + dlt_std * std of the C3 CLA (paper: 0)
     """
 
-    def __init__(self, strides, nc: int, c2k: int = 9, c3k: int = 20, soft_target: bool = True,
-                 focal_alpha: float = 0.25, focal_gamma: float = 2.0, eps: float = 1e-9):
+    def __init__(self, strides, nc: int, c2k: int = 9, c3k: int = 20, soft_target: bool | str = False,
+                 r: float = 2.5, anchor_scale: float = 8.0, iou_thr: float = 0.1, reg_weight: float = 1.5,
+                 dev_weight: float = 1.0, min_size: float = 0.0, match: str = "iou", keep_all_gts: bool = False,
+                 dlt_std: float = 0.0, focal_alpha: float = 0.25, focal_gamma: float = 2.0, eps: float = 1e-9):
         super().__init__()
         self.strides = [float(s) for s in strides]
-        self.max_stride = max(self.strides)
         self.nc = nc
         self.c2k = c2k
         self.c3k = c3k
         self.soft_target = soft_target
+        self.r = r
+        self.anchor_scale = anchor_scale
+        self.iou_thr = iou_thr
+        self.min_size = min_size
+        self.keep_all_gts = keep_all_gts
+        self.dlt_std = dlt_std
+        assert soft_target in {True, False, "iou", "align"}, soft_target
+        assert match in {"iou", "cla"}, match
+        self.match = match
+        self.reg_weight = reg_weight
+        self.dev_weight = dev_weight
         self.alpha = focal_alpha
         self.gamma = focal_gamma
         self.eps = eps
+        self.max_pairs = 1 << 25  # images are assigned in chunks above this many (image, gt, anchor) pairs
         self._level_cache = {}
 
+    def extra_repr(self):
+        return (f"c2k={self.c2k}, c3k={self.c3k}, soft_target={self.soft_target}, r={self.r}, "
+                f"anchor_scale={self.anchor_scale}, iou_thr={self.iou_thr}, min_size={self.min_size}, "
+                f"match={self.match}, keep_all_gts={self.keep_all_gts}, dlt_std={self.dlt_std}")
+
     def _levels(self, anc_points: torch.Tensor):
-        """Returns per-level (start, end) anchor index and per-anchor stride. Anchors are ordered level by level."""
+        """Per-level (start, end) anchor index and per-anchor stride. Anchors are ordered level by level."""
         key = (anc_points.shape[0], anc_points.device)
         if key in self._level_cache:
             return self._level_cache[key]
         starts = []
         for s in self.strides:
-            hit = ((anc_points[:, 0] == s / 2) & (anc_points[:, 1] == s / 2)).nonzero()
+            hit = (((anc_points - s / 2).abs() < 1e-3).all(1)).nonzero()
             if hit.numel() == 0:
                 raise RuntimeError(f"Could not locate stride {s} anchors, check strides={self.strides}")
             starts.append(int(hit[0]))
@@ -58,12 +96,6 @@ class LADAAssigner(torch.nn.Module):
         self._level_cache[key] = (bounds, stride_a)
         return bounds, stride_a
 
-    def _focal(self, p: torch.Tensor):
-        p = p.clamp(self.eps, 1 - self.eps)
-        pos = -self.alpha * (1 - p) ** self.gamma * p.log()
-        neg = -(1 - self.alpha) * p ** self.gamma * (1 - p).log()
-        return pos, neg
-
     @torch.no_grad()
     def forward(self, pd_scores, pd_bboxes, anc_points, gt_labels, gt_bboxes, mask_gt, **kwargs):
         """
@@ -74,83 +106,243 @@ class LADAAssigner(torch.nn.Module):
             gt_labels (B, G, 1), gt_bboxes (B, G, 4) xyxy (pixels), mask_gt (B, G, 1)
 
         Returns:
-            target_labels (B, A), target_bboxes (B, A, 4), target_scores (B, A, nc), fg_mask (B, A) bool, target_gt_idx (B, A)
+            target_labels (B, A), target_bboxes (B, A, 4), target_scores (B, A, nc), fg_mask (B, A) bool,
+            target_gt_idx (B, A)
         """
         B, A = pd_scores.shape[:2]
         G = gt_bboxes.shape[1]
-        device = pd_scores.device
         if G == 0:
+            device = pd_scores.device
             return (torch.full((B, A), self.nc, dtype=torch.long, device=device),
                     torch.zeros((B, A, 4), device=device),
                     torch.zeros((B, A, self.nc), device=device),
                     torch.zeros((B, A), dtype=torch.bool, device=device),
                     torch.zeros((B, A), dtype=torch.long, device=device))
+        step = max(1, self.max_pairs // (G * A))
+        if B <= step:
+            return self._assign(pd_scores, pd_bboxes, anc_points, gt_labels, gt_bboxes, mask_gt)[:5]
+        outs = [self._assign(pd_scores[i:i + step], pd_bboxes[i:i + step], anc_points, gt_labels[i:i + step],
+                             gt_bboxes[i:i + step], mask_gt[i:i + step])[:5] for i in range(0, B, step)]
+        return tuple(torch.cat(x) for x in zip(*outs))
 
+    @torch.no_grad()
+    def stages(self, pd_scores, pd_bboxes, anc_points, gt_labels, gt_bboxes, mask_gt):
+        """Boolean (B, G, A) masks of every stage: {"c1", "c2", "c3", "final"} and the CLA cost (inf outside C1)."""
+        B, A = pd_scores.shape[:2]
+        G = gt_bboxes.shape[1]
+        b, g, a, cla, masks = self._assign(pd_scores, pd_bboxes, anc_points, gt_labels, gt_bboxes, mask_gt)[5]
+        out = {}
+        for k, m in masks.items():
+            out[k] = torch.zeros((B, G, A), dtype=torch.bool, device=pd_scores.device)
+            out[k][b[m], g[m], a[m]] = True
+        out["cost"] = torch.full((B, G, A), float("inf"), device=pd_scores.device)
+        out["cost"][b, g, a] = cla
+        return out
+
+    @staticmethod
+    def _rank(group: torch.Tensor, value: torch.Tensor):
+        """Rank (0 = lowest value) of every element inside its group."""
+        if group.numel() == 0:
+            return group.clone()
+        order = value.argsort()
+        order = order[group[order].argsort(stable=True)]
+        g = group[order]
+        n = torch.arange(len(g), device=g.device)
+        start = torch.where(torch.cat([g.new_ones(1, dtype=torch.bool), g[1:] != g[:-1]]), n, torch.zeros_like(n))
+        rank = torch.empty_like(n)
+        rank[order] = n - start.cummax(0).values
+        return rank
+
+    def _owner(self, ib, ia, anc_points, stride_a, gt_bboxes, valid):
+        """Index of the valid gt whose box has the largest IoU with the anchor box of anchors (ib, ia); ties go to the
+        first gt."""
+        area = lambda x: (x[..., 2] - x[..., 0]) * (x[..., 3] - x[..., 1])
+        step = max(1, self.max_pairs // (8 * gt_bboxes.shape[1]))
+        owner = []
+        for i in range(0, len(ib), step):  # [U,G] IoUs, in chunks of anchors
+            b, a = ib[i:i + step], ia[i:i + step]
+            half = (self.anchor_scale * stride_a[a] / 2).unsqueeze(-1)
+            box = torch.cat([anc_points[a] - half, anc_points[a] + half], -1).unsqueeze(1)    # [U,1,4]
+            gt = gt_bboxes[b]                                                                 # [U,G,4]
+            wh = (torch.minimum(box[..., 2:], gt[..., 2:]) - torch.maximum(box[..., :2], gt[..., :2])).clamp(min=0)
+            inter = wh[..., 0] * wh[..., 1]
+            iou = inter / (area(box) + area(gt) - inter + self.eps)
+            owner.append(iou.masked_fill(~valid[b], -1).argmax(1))
+        return torch.cat(owner)
+
+    @staticmethod
+    def _lowest(akey, gkey, cost, n_anchor: int, n_gt: int):
+        """Mask of the lowest cost pair of every anchor (ties go to the first pair)."""
+        dev = cost.device
+        best = torch.full((n_anchor,), float("inf"), dtype=cost.dtype, device=dev).scatter_reduce(0, akey, cost, "amin")
+        win = cost <= best[akey]
+        n = torch.arange(len(cost), device=dev)
+        first = torch.full((n_anchor,), len(cost), dtype=torch.long, device=dev)
+        first = first.scatter_reduce(0, akey[win], n[win], "amin")
+        return win & (n == first[akey])
+
+    @staticmethod
+    def _resolve(akey, gkey, cost, n_anchor: int, n_gt: int, rounds: int = 4):
+        """
+        Pick one gt per anchor among the positive pairs (akey, gkey, cost) so that no gt is left without positives:
+        every gt first gets a protected pair, its lowest cost pair on an anchor no other protected pair holds (on a
+        shared anchor the gt with fewer pairs, i.e. fewer alternatives, then the lower cost wins). The remaining
+        anchors go to the lowest cost gt. Returns the bool mask of the winning pairs.
+        """
+        dev, inf = cost.device, float("inf")
+        cost = cost.double()
+        rng = cost.max() - cost.min() + 1
+        n_pairs = torch.zeros(n_gt, dtype=cost.dtype, device=dev).index_add_(0, gkey, torch.ones_like(cost))
+        prot_key = n_pairs[gkey] * rng + cost
+        free_key = (n_pairs.max() + 1) * rng + cost
+        low = torch.full((n_gt,), inf, dtype=cost.dtype, device=dev).scatter_reduce(0, gkey, cost, "amin")
+        prot = cost <= low[gkey]
+        for i in range(rounds + 1):
+            c = torch.where(prot, prot_key, free_key)
+            best = torch.full((n_anchor,), inf, dtype=cost.dtype, device=dev).scatter_reduce(0, akey, c, "amin")
+            win = c <= best[akey]
+            n_win = torch.zeros(n_gt, device=dev).index_add_(0, gkey, win.float())
+            lost = n_win[gkey] == 0  # pairs of gts left without positives
+            if i == rounds or not lost.any():
+                break
+            held = torch.zeros(n_anchor, dtype=torch.bool, device=dev)
+            held[akey[win & prot]] = True
+            cand = lost & ~held[akey]
+            if not cand.any():
+                break
+            low = torch.full((n_gt,), inf, dtype=cost.dtype, device=dev)
+            low = low.scatter_reduce(0, gkey[cand], cost[cand], "amin")
+            prot |= cand & (cost <= low[gkey])
+        return win
+
+    def _assign(self, pd_scores, pd_bboxes, anc_points, gt_labels, gt_bboxes, mask_gt):
+        B, A, _ = pd_scores.shape
+        G = gt_bboxes.shape[1]
+        device, eps = pd_scores.device, self.eps
         pd_scores, pd_bboxes = pd_scores.float(), pd_bboxes.float()
         gt_bboxes, anc_points = gt_bboxes.float(), anc_points.float()
-        valid = mask_gt.squeeze(-1).bool()                      # [B,G]
-        labels = gt_labels.squeeze(-1).long()                   # [B,G]
+        valid = mask_gt.view(B, G).bool()
+        labels = gt_labels.view(B, G).long().clamp(0, self.nc - 1)
         bounds, stride_a = self._levels(anc_points)
-        ax, ay = anc_points[:, 0], anc_points[:, 1]             # [A]
+        ax, ay = anc_points[:, 0], anc_points[:, 1]
 
-        x1, y1, x2, y2 = [gt_bboxes[..., k].unsqueeze(-1) for k in range(4)]   # [B,G,1]
-        cx, cy, w, h = (x1 + x2) / 2, (y1 + y2) / 2, (x2 - x1), (y2 - y1)
+        # C1: inside the gt (sides enlarged to min_size, if set) and inside the EPCP center region, level by level
+        x1, y1, x2, y2 = gt_bboxes.unbind(-1)                                     # [B,G]
+        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+        w, h = (x2 - x1).clamp(min=eps), (y2 - y1).clamp(min=eps)
+        short = torch.minimum(w, h)
+        pairs = []
+        for s, e, st in bounds:
+            m = max(st, self.min_size) if self.min_size > 0 else 0.0
+            hx = torch.minimum(w.clamp(min=m) / 2, self.r * st * w / short).unsqueeze(-1)  # [B,G,1]
+            hy = torch.minimum(h.clamp(min=m) / 2, self.r * st * h / short).unsqueeze(-1)
+            inside = ((ax[s:e] - cx.unsqueeze(-1)).abs() < hx) & ((ay[s:e] - cy.unsqueeze(-1)).abs() < hy)
+            inside &= valid.unsqueeze(-1)
+            bl, gl, al = inside.nonzero(as_tuple=True)
+            pairs.append((bl, gl, al + s))
+        b, g, a = (torch.cat(x) for x in zip(*pairs))                             # candidate pairs [N]
 
-        # C1: EPCP area (+ the cell holding the gt center, so tiny objects always get a candidate)
-        r = (stride_a / self.max_stride).sqrt()                 # [A]
-        epcp = ((ax - cx).abs() < w * r / 2) & ((ay - cy).abs() < h * r / 2)
-        cell = ((ax - cx).abs() <= stride_a / 2) & ((ay - cy).abs() <= stride_a / 2)
-        cand = (epcp | cell) & valid.unsqueeze(-1)              # [B,G,A]
+        # Preliminary matching: anchor box of anchor_scale * stride, IoU >= iou_thr
+        half = (self.anchor_scale * stride_a[a] / 2).unsqueeze(-1)
+        anc_box = torch.cat([anc_points[a] - half, anc_points[a] + half], -1)
+        iou = bbox_iou(anc_box, gt_bboxes[b, g], xywh=False).view(-1)
+        keep = iou >= self.iou_thr
+        gkey = b * G + g
+        if self.match == "iou":  # the anchor belongs to the gt, of all gts in the image, with the largest IoU
+            key, inv = (b * A + a).unique(return_inverse=True)
+            keep &= g == self._owner(key // A, key % A, anc_points, stride_a, gt_bboxes, valid)[inv]
+            best = torch.zeros(B * G, device=device).scatter_reduce(0, gkey, iou, "amax")
+            keep |= iou >= best[gkey]                                                 # low quality matches
+        if self.keep_all_gts:  # a gt that loses all its candidates here keeps them
+            n_keep = torch.zeros(B * G, device=device).index_add_(0, gkey, keep.float())
+            keep |= n_keep[gkey] == 0
+        b, g, a, gkey = b[keep], g[keep], a[keep], gkey[keep]
 
-        # CLA
-        pos, neg = self._focal(pd_scores)                       # [B,A,nc]
-        idx = labels.unsqueeze(-1).expand(-1, -1, A)            # [B,G,A]
-        pos_c = pos.transpose(1, 2).gather(1, idx)
-        neg_c = neg.transpose(1, 2).gather(1, idx)
-        l_cls = pos_c + neg.sum(-1).unsqueeze(1) - neg_c
+        # CLA of the C1 pairs
+        p = pd_scores.clamp(eps, 1 - eps)
+        neg = -(1 - self.alpha) * p.pow(self.gamma) * (1 - p).log()                 # [B,A,nc]
+        neg_sum = neg.sum(-1)                                                       # [B,A]
+        c = labels[b, g]
+        pc = p[b, a, c]
+        p_c = pc
+        l_cls = neg_sum[b, a] - neg[b, a, c] - self.alpha * (1 - pc).pow(self.gamma) * pc.log()
+        del p, neg
+        giou = bbox_iou(pd_bboxes[b, a], gt_bboxes[b, g], xywh=False, GIoU=True).view(-1)
+        dev = 2 * (ax[a] - cx[b, g]).abs() / w[b, g] + 2 * (ay[a] - cy[b, g]).abs() / h[b, g]
+        cla = l_cls + self.reg_weight * (1 - giou) + self.dev_weight * (dev - 1).clamp(min=0)
+        c1 = torch.ones_like(cla, dtype=torch.bool)
 
-        giou = bbox_iou(gt_bboxes.unsqueeze(2), pd_bboxes.unsqueeze(1), xywh=False, GIoU=True).squeeze(3)
-        l_reg = 1.0 - giou
+        # C2: lowest CLA per level
+        level = torch.bucketize(a, torch.tensor([e for _, e, _ in bounds], device=device), right=True)
+        c2 = self._rank(gkey * len(bounds) + level, cla) < self.c2k
+        # C3: lowest CLA of C2 over all levels
+        i2 = c2.nonzero().view(-1)
+        c3 = torch.zeros_like(c2)
+        c3[i2] = self._rank(gkey[i2], cla[i2]) < self.c3k
+        # DLT: below the mean CLA of C3, the best one always kept
+        i3 = c3.nonzero().view(-1)
+        k3, v3 = gkey[i3], cla[i3]
+        n3 = torch.zeros(B * G, device=device).index_add_(0, k3, torch.ones_like(v3))
+        mean = torch.zeros(B * G, device=device).index_add_(0, k3, v3) / n3.clamp(min=1)
+        thr = mean
+        if self.dlt_std:
+            var = torch.zeros(B * G, device=device).index_add_(0, k3, (v3 - mean[k3]) ** 2) / n3.clamp(min=1)
+            thr = mean + self.dlt_std * var.sqrt()
+        low = torch.full((B * G,), float("inf"), device=device).scatter_reduce(0, k3, v3, "amin")
+        final = torch.zeros_like(c3)
+        final[i3] = (v3 < thr[k3]) | (v3 <= low[k3])
 
-        dev_h = ((ax - x1) - (x2 - ax)).abs() / ((ax - x1) + (x2 - ax)).abs().clamp(min=self.eps)
-        dev_v = ((ay - y1) - (y2 - ay)).abs() / ((ay - y1) + (y2 - ay)).abs().clamp(min=self.eps)
-        dev = (dev_h + dev_v - 1.0).clamp(min=0.0)
-
-        cla = l_cls + 1.5 * l_reg + dev
-        inf = torch.full_like(cla, float("inf"))
-        cost = torch.where(cand, cla, inf)
-
-        # an anchor can serve only one gt: keep the lowest CLA one
-        best_g = cost.argmin(1, keepdim=True)
-        owner = torch.zeros_like(cand).scatter_(1, best_g, True)
-        cost = torch.where(owner, cost, inf)
-
-        # C2: top-k per stride
-        c2 = torch.zeros_like(cand)
-        for s, e, _ in bounds:
-            k = min(self.c2k, e - s)
-            top = cost[..., s:e].topk(k, dim=-1, largest=False).indices + s
-            c2.scatter_(-1, top, True)
-        cost = torch.where(c2 & torch.isfinite(cost), cost, inf)
-
-        # C3: top-k over all strides
-        top = cost.topk(min(self.c3k, A), dim=-1, largest=False).indices
-        c3 = torch.zeros_like(cand).scatter_(-1, top, True) & torch.isfinite(cost)
-
-        # DLT: not above the C3 mean (per gt)
-        mean = torch.where(c3, cost, torch.zeros_like(cost)).sum(-1, keepdim=True) / c3.sum(-1, keepdim=True).clamp(min=1)
-        final = c3 & (cost <= mean + 1e-6)                      # [B,G,A]
-
-        fg_mask = final.any(1)                                  # [B,A]
-        target_gt_idx = final.float().argmax(1)                 # [B,A]
-        target_labels = labels.gather(1, target_gt_idx)         # [B,A]
+        # an anchor positive for several gts goes to the lowest CLA one; with keep_all_gts every gt keeps one
+        # (otherwise small objects inside large ones, e.g. a helmet on a person, can lose all their positives)
+        f = final.nonzero().view(-1)
+        if f.numel():
+            resolve = self._resolve if self.keep_all_gts else self._lowest
+            f = f[resolve(b[f] * A + a[f], gkey[f], cla[f], B * A, B * G)]
+        target_gt_idx = torch.zeros(B * A, dtype=torch.long, device=device)
+        target_gt_idx[b[f] * A + a[f]] = g[f]
+        fg_mask = torch.zeros(B * A, dtype=torch.bool, device=device)
+        fg_mask[b[f] * A + a[f]] = True
+        target_gt_idx, fg_mask = target_gt_idx.view(B, A), fg_mask.view(B, A)
+        target_labels = labels.gather(1, target_gt_idx)
         target_bboxes = gt_bboxes.gather(1, target_gt_idx.unsqueeze(-1).expand(-1, -1, 4))
 
-        target_scores = torch.nn.functional.one_hot(target_labels.clamp(0, self.nc - 1), self.nc).float()
-        if self.soft_target:
-            iou = bbox_iou(pd_bboxes, target_bboxes, xywh=False, CIoU=True).squeeze(-1).clamp(min=0)
-            target_scores = target_scores * iou.unsqueeze(-1)
-        target_scores = target_scores * fg_mask.unsqueeze(-1)
+        scale = fg_mask.float().view(-1)
+        if self.soft_target and f.numel():
+            if self.soft_target == "align":  # TAL target: s^0.5 * u^6, rescaled per gt so the best one gets its IoU
+                u = bbox_iou(pd_bboxes[b[f], a[f]], gt_bboxes[b[f], g[f]], xywh=False, CIoU=True).view(-1).clamp(min=0)
+                q = p_c[f].pow(0.5) * u.pow(6)
+                k = gkey[f]
+                qmax = torch.zeros(B * G, device=device).scatter_reduce(0, k, q, "amax")
+                umax = torch.zeros(B * G, device=device).scatter_reduce(0, k, u, "amax")
+                q = q * umax[k] / (qmax[k] + eps)
+            else:
+                q = bbox_iou(pd_bboxes[b[f], a[f]], gt_bboxes[b[f], g[f]], xywh=False).view(-1).clamp(min=0)
+            scale[b[f] * A + a[f]] = q
+        scale = scale.view(B, A)
+        target_scores = torch.nn.functional.one_hot(target_labels, self.nc).float() * scale.unsqueeze(-1)
         target_labels = torch.where(fg_mask, target_labels, torch.full_like(target_labels, self.nc))
+        pairs = (b, g, a, cla, {"c1": c1, "c2": c2, "c3": c3, "final": final})
+        return target_labels, target_bboxes, target_scores, fg_mask, target_gt_idx, pairs
 
-        return target_labels, target_bboxes, target_scores, fg_mask.bool(), target_gt_idx
+
+class LADAPlusAssigner(LADAAssigner):
+    """
+    LADA+: LADA's candidate selection (EPCP, CLA, C2/C3, DLT) with four changes for Ultralytics YOLO models:
+
+        - `soft_target="align"`: YOLO has no IoU branch, so the class target of a positive is TAL's normalized
+          alignment metric, the scale the Ultralytics loss gains are tuned for.
+        - `min_size=24`: for the C1 inside test gt sides are enlarged to max(stride, 24) px, so small objects get
+          candidates on the fine levels (TAL enlarges small gts too).
+        - `match="cla"`: preliminary matching only drops the levels whose anchor boxes do not fit the gt; an anchor
+          positive for several gts goes to the lowest CLA one.
+        - `keep_all_gts=True`: no gt is left without positives. A small object inside a large one, e.g. a helmet on
+          a person, would otherwise lose all of them to the large one. On a shared anchor the gt with fewer
+          alternatives wins first, the other anchors go to the lowest CLA gt.
+
+    Other arguments as in `LADAAssigner`.
+    """
+
+    def __init__(self, strides, nc: int, soft_target: bool | str = "align", min_size: float = 24.0,
+                 match: str = "cla", keep_all_gts: bool = True, **kwargs):
+        super().__init__(strides, nc, soft_target=soft_target, min_size=min_size, match=match,
+                         keep_all_gts=keep_all_gts, **kwargs)

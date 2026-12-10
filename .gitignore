@@ -13,3 +13,6 @@ train_head.py
 .vscode/
 dataset/
 runs/
+
+# README figures
+!assets/*

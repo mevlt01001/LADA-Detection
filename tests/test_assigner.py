@@ -1,0 +1,261 @@
+import pytest
+import torch
+from ultralytics.utils.metrics import bbox_iou
+from ultralytics.utils.tal import make_anchors
+
+from modules.assigner import LADAAssigner, LADAPlusAssigner
+
+STRIDES = [8, 16, 32]
+NC = 5
+BOTH = [LADAAssigner, LADAPlusAssigner]
+
+
+def anchors(imgsz=640):
+    feats = [torch.zeros(1, 1, imgsz // s, imgsz // s) for s in STRIDES]
+    points, stride = make_anchors(feats, torch.tensor(STRIDES, dtype=torch.float), 0.5)
+    return points * stride
+
+
+def predictions(anc, batch=1, seed=0):
+    g = torch.Generator().manual_seed(seed)
+    scores = torch.rand(batch, anc.shape[0], NC, generator=g) * 0.2
+    wh = torch.rand(batch, anc.shape[0], 2, generator=g) * 80 + 4
+    center = anc.unsqueeze(0).expand(batch, -1, -1)
+    return scores, torch.cat([center - wh / 2, center + wh / 2], -1)
+
+
+def run(assigner, boxes, labels=None, mask=None, seed=0):
+    anc = anchors()
+    gt = torch.tensor(boxes, dtype=torch.float).view(1, -1, 4)
+    G = gt.shape[1]
+    lb = torch.tensor(labels if labels is not None else [0] * G, dtype=torch.float).view(1, G, 1)
+    mk = torch.tensor(mask if mask is not None else [1] * G, dtype=torch.float).view(1, G, 1)
+    scores, bboxes = predictions(anc, seed=seed)
+    out = assigner(scores, bboxes, anc, lb, gt, mk)
+    return anc, gt, bboxes, out
+
+
+def stages(assigner, boxes):
+    anc = anchors()
+    G = len(boxes)
+    return assigner.stages(*predictions(anc), anc, torch.zeros(1, G, 1), torch.tensor([boxes], dtype=torch.float),
+                           torch.ones(1, G, 1))
+
+
+def positives_per_gt(out, G):
+    fg, idx = out[3][0], out[4][0]
+    return [int((fg & (idx == g)).sum()) for g in range(G)]
+
+
+BOXES = [
+    [100, 100, 103, 103],   # 3 px
+    [200, 50, 212, 62],     # 12 px
+    [300, 300, 340, 340],   # 40 px
+    [20, 400, 620, 440],    # 600 x 40, elongated
+    [60, 60, 600, 600],     # 540 px
+]
+
+
+def helmet_on_person(cls):
+    # an 8 px helmet inside a person: with LADA+ its only candidate is the stride 32 anchor at its center, which is
+    # also the person's best anchor (it predicts "person" with the person box)
+    gt = torch.tensor([[100, 60, 400, 600], [236, 300, 244, 308]], dtype=torch.float).view(1, 2, 4)
+    anc = anchors()
+    scores = predictions(anc)[0]
+    scores[0, (anc == torch.tensor([240.0, 304.0])).all(1), 0] = 0.95
+    bboxes = gt[:, :1].expand(1, anc.shape[0], 4).clone()
+    labels = torch.tensor([0.0, 1.0]).view(1, 2, 1)
+    return positives_per_gt(cls(STRIDES, NC)(scores, bboxes, anc, labels, gt, torch.ones(1, 2, 1)), 2)
+
+
+@pytest.mark.parametrize("cls", BOTH)
+def test_no_gt(cls):
+    anc = anchors()
+    scores, bboxes = predictions(anc)
+    out = cls(STRIDES, NC)(scores, bboxes, anc, torch.zeros(1, 0, 1), torch.zeros(1, 0, 4), torch.zeros(1, 0, 1))
+    assert not out[3].any()
+    assert out[2].sum() == 0
+
+
+def test_lada_plus_is_lada_with_four_changes():
+    plus = dict(soft_target="align", min_size=24, match="cla", keep_all_gts=True)
+    a = run(LADAPlusAssigner(STRIDES, NC), BOXES)[3]
+    b = run(LADAAssigner(STRIDES, NC, **plus), BOXES)[3]
+    assert all(torch.equal(x, y) for x, y in zip(a, b))
+    c = run(LADAAssigner(STRIDES, NC), BOXES)[3]
+    assert not torch.equal(a[3], c[3])
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_lada_plus_every_gt_gets_positives(seed):
+    _, _, _, out = run(LADAPlusAssigner(STRIDES, NC), BOXES, seed=seed)
+    per = positives_per_gt(out, len(BOXES))
+    assert all(1 <= n <= 20 for n in per), per
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_lada_small_gts(seed):
+    # paper: no anchor center inside the 3 px box, so no candidates; the 12 px box keeps its low quality match
+    _, _, _, out = run(LADAAssigner(STRIDES, NC), BOXES, seed=seed)
+    per = positives_per_gt(out, len(BOXES))
+    assert per[0] == 0 and per[1] >= 1 and all(1 <= n <= 20 for n in per[1:]), per
+
+
+def test_small_object_inside_large():
+    assert all(n >= 1 for n in helmet_on_person(LADAPlusAssigner))
+    assert helmet_on_person(LADAAssigner)[1] == 0  # the paper's assignment loses the helmet
+
+
+def test_lada_anchor_belongs_to_one_gt():
+    # preliminary matching: an anchor is a candidate of the gt whose box has the largest IoU with its anchor box
+    # (only a gt's own best IoU anchors, its low quality matches, can be shared); LADA+ keeps the shared candidates
+    boxes = [[100, 100, 300, 300], [150, 150, 400, 350], [120, 90, 180, 160]]
+    lada = stages(LADAAssigner(STRIDES, NC), boxes)["c1"][0]
+    plus = stages(LADAPlusAssigner(STRIDES, NC), boxes)["c1"][0]
+    assert (lada.sum(0) > 1).sum() <= 3 < (plus.sum(0) > 1).sum()
+
+
+def test_resolve_keeps_one_positive_per_gt():
+    # gt 0 has the lowest cost on every anchor it shares with gt 1
+    akey, gkey = torch.tensor([0, 1, 2, 0, 1]), torch.tensor([0, 0, 0, 1, 1])
+    win = LADAAssigner._resolve(akey, gkey, torch.tensor([1.0, 2.0, 3.0, 5.0, 4.0]), 3, 2)
+    assert win.tolist() == [True, False, True, False, True]
+    # both gts have their best pair on anchor 0: the loser gets its next best free anchor
+    akey, gkey = torch.tensor([0, 1, 0, 1]), torch.tensor([0, 0, 1, 1])
+    win = LADAAssigner._resolve(akey, gkey, torch.tensor([1.0, 2.0, 1.5, 3.0]), 2, 2)
+    assert win.tolist() == [True, False, False, True]
+    # gt 1 has a single pair, on gt 0's best anchor: it wins it, gt 0 keeps its other anchors
+    akey, gkey = torch.tensor([0, 1, 2, 0]), torch.tensor([0, 0, 0, 1])
+    win = LADAAssigner._resolve(akey, gkey, torch.tensor([1.0, 2.0, 3.0, 4.0]), 3, 2)
+    assert win.tolist() == [False, True, True, True]
+
+
+def test_lowest_one_winner_per_anchor():
+    akey, gkey = torch.tensor([0, 1, 2, 0, 1]), torch.tensor([0, 0, 0, 1, 1])
+    win = LADAAssigner._lowest(akey, gkey, torch.tensor([1.0, 2.0, 3.0, 5.0, 2.0]), 3, 2)
+    assert win.tolist() == [True, True, True, False, False]  # tie on anchor 1 goes to the first pair
+
+
+@pytest.mark.parametrize("cls", BOTH)
+def test_padding_is_ignored(cls):
+    boxes = BOXES[:2] + [[0, 0, 0, 0]]
+    _, _, _, out = run(cls(STRIDES, NC), boxes, mask=[1, 1, 0])
+    assert positives_per_gt(out, 3)[2] == 0
+
+
+def test_targets_match_assigned_gt():
+    labels = [0, 1, 2, 3, 4]
+    _, gt, bboxes, out = run(LADAAssigner(STRIDES, NC), BOXES, labels=labels)  # paper: class target 1
+    target_labels, target_bboxes, target_scores, fg, idx = (x[0] for x in out)
+    assert torch.equal(target_labels[fg], torch.tensor(labels)[idx[fg]])
+    assert torch.equal(target_bboxes[fg], gt[0][idx[fg]])
+    assert torch.equal(target_scores[fg].sum(-1), torch.ones(int(fg.sum())))
+    assert (target_scores[~fg] == 0).all()
+    assert (target_labels[~fg] == NC).all()
+
+
+def test_soft_target_is_iou():
+    _, _, bboxes, out = run(LADAPlusAssigner(STRIDES, NC, soft_target=True), BOXES)
+    _, target_bboxes, target_scores, fg, _ = (x[0] for x in out)
+    iou = bbox_iou(bboxes[0][fg], target_bboxes[fg], xywh=False).view(-1).clamp(min=0)
+    assert torch.allclose(target_scores[fg].sum(-1), iou, atol=1e-6)
+
+
+def test_align_target():
+    _, _, bboxes, out = run(LADAPlusAssigner(STRIDES, NC), BOXES)
+    _, _, _, fg_iou, gt_iou = (x[0] for x in run(LADAPlusAssigner(STRIDES, NC, soft_target=True), BOXES)[3])
+    _, target_bboxes, target_scores, fg, gt_idx = (x[0] for x in out)
+    assert torch.equal(fg, fg_iou) and torch.equal(gt_idx[fg], gt_iou[fg])  # same positives, only targets differ
+    ciou = bbox_iou(bboxes[0][fg], target_bboxes[fg], xywh=False, CIoU=True).view(-1).clamp(min=0)
+    t = target_scores[fg].sum(-1)
+    assert (t <= ciou.max() + 1e-6).all()
+    checked = 0
+    for g in gt_idx[fg].unique():  # the best aligned positive of a gt gets the gt's best CIoU (as in TAL)
+        m = gt_idx[fg] == g
+        assert t[m].max() <= ciou[m].max() + 1e-6
+        if ciou[m].max() > 0.1:  # below this s^0.5 * u^6 is under eps
+            assert torch.isclose(t[m].max(), ciou[m].max(), atol=1e-4)
+            checked += 1
+    assert checked > 0
+
+
+@pytest.mark.parametrize("cls", BOTH)
+def test_dlt_std_widens_threshold(cls):
+    st0, st1 = stages(cls(STRIDES, NC), BOXES), stages(cls(STRIDES, NC, dlt_std=1.0), BOXES)
+    assert torch.equal(st0["c3"], st1["c3"])
+    assert (st1["final"] | ~st0["final"]).all() and st1["final"].sum() > st0["final"].sum()
+
+
+@pytest.mark.parametrize("cls", BOTH)
+def test_positives_inside_gt(cls):
+    anc, gt, _, out = run(cls(STRIDES, NC), BOXES[2:])
+    fg, idx = out[3][0], out[4][0]
+    p, box = anc[fg], gt[0][idx[fg]]
+    assert ((p > box[:, :2]) & (p < box[:, 2:])).all()
+
+
+@pytest.mark.parametrize("cls", BOTH)
+def test_epcp_follows_aspect_ratio(cls):
+    c1 = anchors()[stages(cls(STRIDES, NC), [[20., 400., 620., 440.]])["c1"][0, 0]]
+    span = c1.max(0).values - c1.min(0).values
+    assert span[0] > 4 * span[1]
+
+
+@pytest.mark.parametrize("cls", BOTH)
+def test_stages_are_nested(cls):
+    st = stages(cls(STRIDES, NC), BOXES)
+    assert (st["final"] <= st["c3"]).all() and (st["c3"] <= st["c2"]).all() and (st["c2"] <= st["c1"]).all()
+    assert (st["c3"].sum(-1) <= 20).all()
+
+
+@pytest.mark.parametrize("cls", BOTH)
+def test_chunked_equals_full(cls):
+    anc = anchors()
+    scores, bboxes = predictions(anc, batch=4)
+    gt = torch.tensor([BOXES] * 4, dtype=torch.float)
+    lb = torch.randint(0, NC, (4, len(BOXES), 1)).float()
+    mk = torch.ones(4, len(BOXES), 1)
+    full = cls(STRIDES, NC)(scores, bboxes, anc, lb, gt, mk)
+    small = cls(STRIDES, NC)
+    small.max_pairs = len(BOXES) * anc.shape[0]  # one image per chunk
+    chunked = small(scores, bboxes, anc, lb, gt, mk)
+    for i, (x, y) in enumerate(zip(full, chunked)):
+        assert torch.allclose(x, y, atol=1e-6) if i == 2 else torch.equal(x, y)  # target_scores: float rounding
+
+
+@pytest.mark.parametrize("name, cls", [("lada+", LADAPlusAssigner), ("lada", LADAAssigner)])
+def test_ultralytics_loss_backward(name, cls):
+    from ultralytics import YOLO
+    from ultralytics.cfg import get_cfg
+
+    from modules.ultralytics_trainer import apply_assigner
+
+    model = YOLO("yolo11n.yaml").model
+    model.args = get_cfg()
+    apply_assigner(model, name, verbose=False)
+    model.train()
+    batch = {
+        "img": torch.rand(2, 3, 320, 320),
+        "batch_idx": torch.tensor([0., 0., 1.]),
+        "cls": torch.tensor([[1.], [2.], [3.]]),
+        "bboxes": torch.tensor([[0.5, 0.5, 0.3, 0.4], [0.2, 0.2, 0.05, 0.05], [0.6, 0.4, 0.5, 0.2]]),
+    }
+    loss, _ = model.loss(batch)
+    loss.sum().backward()
+    assert torch.isfinite(loss).all()
+    assert type(model.criterion.assigner) is cls
+
+
+def test_unknown_assigner():
+    from modules.ultralytics_trainer import apply_assigner
+
+    with pytest.raises(ValueError):
+        apply_assigner(None, "atss")
+
+
+def test_trainers_use_lada_plus_by_default():
+    from modules.ultralytics_trainer import TRAINERS, LADADetectionTrainer, LADAPaperDetectionTrainer, _assigner_cls
+
+    assert _assigner_cls(LADADetectionTrainer.assigner) is LADAPlusAssigner
+    assert _assigner_cls(LADAPaperDetectionTrainer.assigner) is LADAAssigner
+    assert TRAINERS["lada+"] is LADADetectionTrainer and TRAINERS["lada"] is LADAPaperDetectionTrainer
