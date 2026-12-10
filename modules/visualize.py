@@ -1,7 +1,9 @@
 """
-Draws the LADA stages (C1 -> C2 -> C3 -> final positives) of one image, one row per pyramid level.
+Draws the assignment stages (C1 -> C2 -> C3 -> final positives) of LADA+ or LADA for one image, one row per pyramid
+level.
 
-    python -m modules.visualize --weights yolo11n.pt --image img.jpg --out lada.png
+    python -m modules.visualize --weights yolo11n.pt --image img.jpg --out lada_plus.png
+    python -m modules.visualize --weights yolo11n.pt --image img.jpg --assigner lada --out lada.png
 
 The labels are read from the YOLO txt next to the image (`images/x.jpg` -> `labels/x.txt`) unless `--label` is given.
 """
@@ -15,7 +17,7 @@ from ultralytics import YOLO
 from ultralytics.cfg import get_cfg
 from ultralytics.data.utils import img2label_paths
 
-from .ultralytics_trainer import apply_lada
+from .ultralytics_trainer import apply_assigner
 
 STAGES = ("c1", "c2", "c3", "final")
 TITLES = ("C1 (EPCP)", "C2 (top-k per level)", "C3 (top-m)", "Final (DLT)")
@@ -44,13 +46,13 @@ def read_labels(path, w, h, s, left, top, size):
 
 
 @torch.no_grad()
-def assignment_stages(weights, image, label=None, imgsz=640, **lada_kwargs):
+def assignment_stages(weights, image, label=None, imgsz=640, assigner="lada+", **kwargs):
     """Returns (letterboxed BGR image, gt xyxy [G,4], anchors [A,2], per-anchor stride [A], stage masks [G,A])."""
     yolo = YOLO(weights)
     model = yolo.model.float()
     model.args = get_cfg(overrides={"imgsz": imgsz})
-    apply_lada(model, verbose=False, **lada_kwargs)
-    assigner = model.criterion.assigner
+    apply_assigner(model, assigner, verbose=False, **kwargs)
+    asg = model.criterion.assigner
     model.train()
     for m in model.modules():  # raw head outputs, but running BN statistics
         if isinstance(m, torch.nn.modules.batchnorm._BatchNorm):
@@ -68,14 +70,14 @@ def assignment_stages(weights, image, label=None, imgsz=640, **lada_kwargs):
              "cls": cls.view(-1, 1).to(device), "bboxes": boxes.to(device)}
 
     captured = {}
-    hook = assigner.register_forward_pre_hook(lambda m, args: captured.setdefault("args", args))
+    hook = asg.register_forward_pre_hook(lambda m, args: captured.setdefault("args", args))
     try:
         model.loss(batch)
     finally:
         hook.remove()
     pd_scores, pd_bboxes, anc, gt_labels, gt_bboxes, mask_gt = captured["args"][:6]
-    stages = assigner.stages(pd_scores, pd_bboxes, anc, gt_labels, gt_bboxes, mask_gt)
-    _, stride_a = assigner._levels(anc.float())
+    stages = asg.stages(pd_scores, pd_bboxes, anc, gt_labels, gt_bboxes, mask_gt)
+    _, stride_a = asg._levels(anc.float())
     return img, gt_bboxes[0].cpu(), anc.cpu(), stride_a.cpu(), {k: stages[k][0].cpu() for k in STAGES}
 
 
@@ -109,9 +111,10 @@ def main():
     p.add_argument("--image", required=True)
     p.add_argument("--label", default=None)
     p.add_argument("--imgsz", type=int, default=640)
-    p.add_argument("--out", default="lada_assignment.png")
+    p.add_argument("--assigner", default="lada+", choices=["lada+", "lada"])
+    p.add_argument("--out", default="assignment.png")
     a = p.parse_args()
-    out = draw(*assignment_stages(a.weights, a.image, a.label, a.imgsz))
+    out = draw(*assignment_stages(a.weights, a.image, a.label, a.imgsz, a.assigner))
     cv2.imwrite(a.out, out)
     print(f"saved {a.out}")
 
