@@ -21,8 +21,8 @@ limitations):
 \* Longer side of the labeled box on the 416 × 416 network input (see [Setup](#setup)).
 
 LADA+ helps on datasets with many small objects; on datasets of large objects it is below TAL. The option
-`reg_weight=3` (twice the weight of the box term in LADA's cost) closes most of that gap and keeps the gain on small
-objects (see [Experimental options](#experimental-options)).
+`reg_weight=3` (twice the weight of the box term in LADA's cost) closes most of that gap and still beats TAL in mAP50
+on Construction-PPE (see [Experimental options](#experimental-options)).
 LADA implemented as in the paper scores below TAL on Construction-PPE (mAP50 0.658, mAP50-95 0.431). On a trained
 model it leaves 14% of the objects without any positive anchor point, while LADA+ leaves 1 of 2961. Training time is
 unchanged.
@@ -251,7 +251,7 @@ Large animals: no object under 16 px, and 90% at least 64 px long. YOLO11n:
   remains different is which anchor points are chosen, and the cost that ranks them.
 - **What closes the gap:** doubling the weight of the box (GIoU) term in CLA, from the paper's 1.5 to 3
   (`reg_weight=3`), so that box quality counts more when candidates are ranked. LADA+ is then level with TAL here and
-  above default LADA+ in 3 of 4 seeds, in both metrics. On Construction-PPE it keeps LADA+'s result (see
+  above default LADA+ in 3 of 4 seeds, in both metrics. On Construction-PPE it still beats TAL in mAP50 (see
   [Experimental options](#experimental-options)).
 
 ### Objects left without a positive
@@ -335,7 +335,7 @@ screen, and `reg_weight=3`, tried after the African Wildlife results:
 | Setting | TAL | LADA+ | LADA+ with `dynamic_k` | LADA+ with `reg_weight=3` |
 |---|---|---|---|---|
 | Construction-PPE, YOLO11n, 3 seeds | 0.669 / 0.456 | 0.680 / 0.456 | **0.681** / **0.459** | **0.681** / 0.457 |
-| Construction-PPE, YOLOv8n, 2 seeds | 0.671 / 0.454 | **0.683** / 0.455 | 0.681 / **0.456** | – |
+| Construction-PPE, YOLOv8n, 2 seeds | 0.671 / 0.454 | **0.683** / 0.455 | 0.681 / **0.456** | 0.678 / 0.452 |
 | African Wildlife, YOLO11n, 4 seeds | **0.944** / **0.771** | 0.934 / 0.765 | 0.935 / 0.762 | 0.942 / **0.771** |
 
 *mAP50 / mAP50-95, mean over seeds.*
@@ -344,10 +344,10 @@ On Construction-PPE, `dynamic_k` has a higher mAP50-95 than both TAL and LADA+ i
 to 0.55 points. On African Wildlife its mAP50-95 is below TAL's in 3 of 4 seeds and not above LADA+'s in any. It
 therefore stays an option, not the default.
 
-`reg_weight=3` is the only option that is at least as good as LADA+ on both datasets. On Construction-PPE it matches
-LADA+, with mAP50 above TAL in all 3 seeds; on African Wildlife it is level with TAL and above LADA+ in 3 of 4 seeds.
-Its differences to LADA+ are within the spread between seeds, so it is not the default, but it is the first option to
-try on a dataset of mostly large objects.
+`reg_weight=3` closes most of the gap to TAL on African Wildlife: it is level with TAL there and above LADA+ in 3 of 4
+seeds. On Construction-PPE its mAP50 stays above TAL's in all 5 runs. Compared with default LADA+, it is about equal
+with YOLO11n but slightly lower with YOLOv8n (by 0.5 points in mAP50 and 0.3 in mAP50-95, in both seeds). So it is
+not the default, but it is the first option to try on a dataset of mostly large objects.
 
 - **Class losses:** VFL and QFL scale the class loss down a lot, and the Ultralytics loss gains are tuned for BCE, so
   both lose badly as they are; they would need their own loss gain.
