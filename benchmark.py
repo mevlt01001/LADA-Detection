@@ -58,8 +58,10 @@ def summarize(path):
     seeds = {r["seed"] for r in rows if r["assigner"] == "tal"} & {r["seed"] for r in rows if r["assigner"] == "lada"}
     if seeds:
         by = {(r["assigner"], r["seed"]): r for r in rows}
-        d = [by["lada", s]["mAP50-95"] - by["tal", s]["mAP50-95"] for s in sorted(seeds)]
-        print(f"\nLADA - TAL mAP50-95 per seed: " + ", ".join(f"{x:+.4f}" for x in d))
+        print()
+        for k in METRICS:
+            d = [by["lada", s][k] - by["tal", s][k] for s in sorted(seeds)]
+            print(f"LADA - TAL {k:<9} per seed: " + ", ".join(f"{x:+.4f}" for x in d))
 
 
 def main():
