@@ -45,6 +45,7 @@ class LADAAssigner(torch.nn.Module):
         select (str): how the positives are picked from C3: "dlt" (paper) or "dynamic_k": the `dk_topq` highest
             IoU(pred, gt) of C3 are summed and floored to k >= 1 (SimOTA), and the k lowest CLA anchors are kept
         dk_topq (int): number of IoUs summed for "dynamic_k"
+        dk_min (int): smallest k of "dynamic_k" (early in training the IoUs of small objects sum to ~1)
         prior_weight (float): w > 0 replaces the IoUs of the predicted boxes in the CLA box term and in the class
             target by max(IoU, w * prior IoU), the IoU of a box of the gt's size centred on the anchor. Set by
             `LADADetectionTrainer.prior_epochs` to fade from 1 to 0 at the start of training, when predicted boxes
@@ -59,9 +60,9 @@ class LADAAssigner(torch.nn.Module):
     def __init__(self, strides, nc: int, c2k: int = 9, c3k: int = 20, soft_target: bool | str = False,
                  r: float = 2.5, anchor_scale: float = 8.0, iou_thr: float = 0.1, reg_weight: float = 1.5,
                  dev_weight: float = 1.0, min_size: float = 0.0, match: str = "iou", keep_all_gts: bool = False,
-                 dlt_std: float = 0.0, select: str = "dlt", dk_topq: int = 10, target_floor: float = 0.0,
-                 prior_weight: float = 0.0, cls_cost: str = "focal", focal_alpha: float = 0.25,
-                 focal_gamma: float = 2.0, eps: float = 1e-9):
+                 dlt_std: float = 0.0, select: str = "dlt", dk_topq: int = 10, dk_min: int = 1,
+                 target_floor: float = 0.0, prior_weight: float = 0.0, cls_cost: str = "focal",
+                 focal_alpha: float = 0.25, focal_gamma: float = 2.0, eps: float = 1e-9):
         super().__init__()
         self.strides = [float(s) for s in strides]
         self.nc = nc
@@ -77,6 +78,7 @@ class LADAAssigner(torch.nn.Module):
         assert select in {"dlt", "dynamic_k"}, select
         self.select = select
         self.dk_topq = dk_topq
+        self.dk_min = dk_min
         self.target_floor = target_floor
         self.prior_weight = prior_weight
         self.cls_cost = cls_cost
@@ -97,6 +99,7 @@ class LADAAssigner(torch.nn.Module):
                 f"anchor_scale={self.anchor_scale}, iou_thr={self.iou_thr}, min_size={self.min_size}, "
                 f"match={self.match}, keep_all_gts={self.keep_all_gts}, dlt_std={self.dlt_std}"
                 + (f", select={self.select}" if self.select != "dlt" else "")
+                + (f", dk_min={self.dk_min}" if self.select == "dynamic_k" and self.dk_min != 1 else "")
                 + (f", target_floor={self.target_floor}" if self.target_floor else "")
                 + (f", cls_cost={self.cls_cost}" if self.cls_cost != "focal" else ""))
 
@@ -329,7 +332,7 @@ class LADAAssigner(torch.nn.Module):
         if self.select == "dynamic_k":  # SimOTA: k = floor(sum of the top-q IoUs), the k lowest CLA anchors of C3
             iou3 = bbox_iou(pd_bboxes[b[i3], a[i3]], gt_bboxes[b[i3], g[i3]], xywh=False).view(-1).clamp(min=0)
             top = self._rank(k3, -iou3) < self.dk_topq
-            k_dyn = torch.zeros(B * G, device=device).index_add_(0, k3[top], iou3[top]).floor().clamp(min=1)
+            k_dyn = torch.zeros(B * G, device=device).index_add_(0, k3[top], iou3[top]).floor().clamp(min=self.dk_min)
             final[i3] = self._rank(k3, v3) < k_dyn[k3]
         else:
             final[i3] = (v3 < thr[k3]) | (v3 <= low[k3])

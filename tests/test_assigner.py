@@ -405,3 +405,13 @@ def test_soft_class_cost():
     assert "cls_cost=soft" in asg.extra_repr()
     with pytest.raises(AssertionError):
         LADAPlusAssigner(strides, nc, cls_cost="other")
+
+
+def test_dynamic_k_min():
+    """With no overlap k = 1, or dk_min."""
+    strides, nc, (scores, pd, anc, labels, gt, mask) = _random_batch(G=1, B=1)
+    gt[0, 0] = torch.tensor([100., 100., 220., 220.])
+    far = torch.tensor([0., 0., 2., 2.]).expand_as(pd[0]).clone().unsqueeze(0)
+    asg = LADAAssigner(strides, nc, select="dynamic_k", dk_min=4)
+    assert int(asg(scores, far, anc, labels, gt, mask)[3].sum()) == 4
+    assert "dk_min=4" in asg.extra_repr()
