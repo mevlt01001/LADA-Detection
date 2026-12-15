@@ -181,8 +181,8 @@ ONNX graph: 3 levels 320 nodes (88 Conv) at any input size; stride 16 237 nodes 
 What this shows:
 
 - At equal compute the single level is no better than a smaller input. On a CPU it is as fast as the 3-level model at
-  352 px (4 threads: 12 % faster; 1 thread: the same) and has the same mAP50 on both datasets, with 1.2 (PPE) and 3.2
-  (Wildlife) points less mAP50-95.
+  352 px (4 threads: 12 % faster; 1 thread: the same). mAP50 is the same or a little higher (PPE +0.3, Wildlife +1.1,
+  +2.0 with `r=5`), mAP50-95 lower (PPE -1.2, Wildlife -1.5 to -3.2).
 - Its box precision is lowest on large objects: AP50-95 at 128 px and more is 4-7 points below the 3-level model at
   352 px. It is on par or ahead below 64 px on Wildlife (few objects there).
 - What it does reduce is what a smaller input does not: the output count (676 vs 2541, 3.8 times fewer) and the
