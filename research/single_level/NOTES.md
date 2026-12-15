@@ -165,41 +165,47 @@ By size, with sizes measured at 416 px for both models (`size_ap.py --size-imgsz
 | 3 levels, 352 px | .160 / .089 | .783 / .520 | .905 / .623 | .951 / .809 | .963 / .819 |
 | stride 16, best, 416 px | .554 / .189 | .797 / .525 | .904 / .634 | .936 / .763 | .946 / .751 |
 
-CPU latency (`latency.py`, ONNX Runtime, batch 1, 4-core Xeon 2.1 GHz, idle machine). The two measurement runs share
-the stride 16 model at 416 px, which shows the run-to-run noise:
+Construction-PPE again, with all models timed in one run (`latency.py`, ONNX Runtime, batch 1, 4-core Xeon 2.1 GHz,
+idle machine):
 
-| | 1 thread | 4 threads | NMS at conf 0.25 |
-|---|---|---|---|
-| run 1: 3 levels, 416 px | 26.3 ms | 13.3 ms | 1.11 ms |
-| run 1: stride 16, 416 px | 18.7 ms | 8.4 ms | 0.77 ms |
-| run 1: stride 16, 480 px | 24.9 ms | 11.0 ms | 0.95 ms |
-| run 2: 3 levels, 352 px | 20.1 ms | 9.5 ms | 0.96 ms |
-| run 2: stride 16, 416 px | 19.8 ms | 8.4 ms | 0.98 ms |
+| | GFLOPs | outputs | mAP50 / mAP50-95 | 1 thread | 4 threads | NMS at conf 0.25 |
+|---|---|---|---|---|---|---|
+| 3 levels, 352 px | 2.0 | 2541 | 0.631 / 0.413 | 20.7 ms | 11.2 ms | 1.01 ms |
+| stride 16, best, 416 px | 2.04 | 676 | 0.634 / 0.401 | 20.6 ms | 9.6 ms | 0.85 ms |
+| 3 levels, 384 px | 2.39 | 3024 | 0.649 / 0.438 | 24.7 ms | 13.8 ms | 1.24 ms |
+| stride 16, best, 448 px | 2.37 | 784 | 0.638 / 0.407 | | | |
+| stride 16, best, 480 px | 2.72 | 900 | 0.663 / 0.423 | 28.1 ms | 12.3 ms | 0.97 ms |
+| 3 levels, 416 px | 2.80 | 3549 | 0.669 / 0.456 | 28.8 ms | 14.9 ms | 1.22 ms |
 
 ONNX graph: 3 levels 320 nodes (88 Conv) at any input size; stride 16 237 nodes (62 Conv).
 
 What this shows:
 
-- At equal compute the single level is no better than a smaller input. On a CPU it is as fast as the 3-level model at
-  352 px (4 threads: 12 % faster; 1 thread: the same). mAP50 is the same or a little higher (PPE +0.3, Wildlife +1.1,
-  +2.0 with `r=5`), mAP50-95 lower (PPE -1.2, Wildlife -1.5 to -3.2).
+- At equal FLOPs the single level is no more accurate than a smaller input. mAP50 is the same or a little higher
+  (PPE +0.3 at 2.0 GFLOPs, Wildlife +1.1, +2.0 with `r=5`), mAP50-95 lower (PPE -1.2, Wildlife -1.5 to -3.2). At
+  2.4 GFLOPs the 3-level model at 384 px is ahead on PPE in both (+1.1 / +3.1).
 - Its box precision is lowest on large objects: AP50-95 at 128 px and more is 4-7 points below the 3-level model at
   352 px. It is on par or ahead below 64 px on Wildlife (few objects there).
-- What it does reduce is what a smaller input does not: the output count (676 vs 2541, 3.8 times fewer) and the
-  number of layers (26 % fewer ONNX nodes). On this CPU neither shows in the time: NMS at conf 0.25 takes about 1 ms
-  for both.
+- On one thread the time follows the FLOPs: the single level at 416 px takes as long as the 3-level model at 352 px.
+  On four threads the single level is 11-14 % faster than the 3-level model of about the same FLOPs: 9.6 vs 11.2 ms,
+  and 12.3 ms at 480 px vs 13.8 ms for the 3-level model at 384 px. It has 26 % fewer layers, which probably costs
+  less thread synchronization (not measured). NMS is about 1 ms for every model at conf 0.25, so the 3.8 times fewer outputs do not
+  show in plain detection.
 
-So the single level is worth it only where those two count:
+So, for mAP50 against multi-thread CPU time, the single level is the better model: the same mAP50 as the 3-level
+model at 352 px in 14 % less time, and +1.4 mAP50 over the 3-level model at 384 px in 11 % less time. For mAP50-95 it
+is not: it is on or below the 3-level curve.
 
-1. A single output scale is required (a head design, a runtime or a chip that takes one feature map, or a
+The single level is worth it where these count:
+
+1. The task is scored at IoU 0.5 (presence, counting, alerts such as PPE compliance) and runs on a multi-core CPU.
+2. A single output scale is required (a head design, a runtime or a chip that takes one feature map, or a
    one-object-per-cell output for counting or tracking). Then the assigner is what matters: on Construction-PPE the
    best LADA+ setting is +9.5 mAP50 and +4.2 mAP50-95 over TAL on the same model. On the large-object Wildlife set
    the assigners are about even, and `r=5` is the better LADA+ setting.
-2. Work per output is expensive, for example a re-identification embedding or mask coefficients per anchor, or
+3. Work per output is expensive, for example a re-identification embedding or mask coefficients per anchor, or
    decoding on a weak host CPU behind an accelerator: 3.8 times fewer outputs than the 3-level model at the same
    compute.
-3. Latency follows the number of layers rather than the FLOPs (small models on a GPU at batch 1). A smaller input
-   does not remove layers, so here the single level could be faster than the 3-level model at 352 px. Not measured.
+4. Possibly where latency follows the number of layers (small models on a GPU at batch 1). Not measured.
 
-It is not worth it on a CPU when the input size can simply be lowered, or when tight boxes on large objects
-(AP50-95) matter.
+It is not worth it on a single CPU thread, or when tight boxes (AP50-95), above all on large objects, matter.
