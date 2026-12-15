@@ -2,7 +2,8 @@
 
 Boxes are taken on the letterboxed predict input (longer side imgsz, padded to a multiple of 32), with grid points at
 (i + 0.5) * stride. Predictions use the validation settings (conf 0.001, NMS IoU 0.7, at most 300 boxes) and are
-matched greedily by score, as in COCO. Shows where a single-level model loses objects.
+matched greedily by score, as in COCO. Also splits objects by whether another object has its center in the same grid
+cell. Shows where a single-level model loses objects.
 
     python research/single_level/recall_by_points.py --weights best.pt --images path/to/images/val --imgsz 416
 """
@@ -40,7 +41,7 @@ def points_inside(box, stride, pad):
 def run(weights, images, imgsz, stride):
     files = sorted(p for p in Path(images).iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png"))
     model = YOLO(weights)
-    pts_all, hit_all, best_all, size_all = [], [], [], []
+    pts_all, hit_all, best_all, size_all, shared_all = [], [], [], [], []
     for i in range(0, len(files), 16):
         chunk = files[i:i + 16]
         for f, r in zip(chunk, model.predict([str(f) for f in chunk], imgsz=imgsz, conf=0.001, iou=0.7,
@@ -67,11 +68,14 @@ def run(weights, images, imgsz, stride):
                     cand = np.where(~hit & (m[k] >= 0.5))[0]
                     if len(cand):
                         hit[cand[m[k, cand].argmax()]] = True
-            for b, ok, bi in zip(gb, hit, best):
-                bin_ = b * s + np.array([pad[0], pad[1], pad[0], pad[1]])
-                pts_all.append(points_inside(bin_, stride, pad)); hit_all.append(ok); best_all.append(bi)
-                size_all.append(max(bin_[2] - bin_[0], bin_[3] - bin_[1]))
-    return np.array(pts_all), np.array(hit_all), np.array(best_all), np.array(size_all)
+            inp = gb * s + np.array([pad[0], pad[1], pad[0], pad[1]])  # boxes on the network input
+            cell = np.floor(np.stack([(inp[:, 0] + inp[:, 2]) / 2 - pad[0], (inp[:, 1] + inp[:, 3]) / 2 - pad[1]], 1)
+                            / stride)
+            same = (cell[:, None] == cell[None]).all(-1).sum(1) > 1  # another gt has its center in the same cell
+            for b, ok, bi, sh in zip(inp, hit, best, same):
+                pts_all.append(points_inside(b, stride, pad)); hit_all.append(ok); best_all.append(bi)
+                size_all.append(max(b[2] - b[0], b[3] - b[1])); shared_all.append(sh)
+    return tuple(map(np.array, (pts_all, hit_all, best_all, size_all, shared_all)))
 
 
 if __name__ == "__main__":
@@ -82,7 +86,7 @@ if __name__ == "__main__":
     ap.add_argument("--stride", type=float, default=16)
     a = ap.parse_args()
     for w in a.weights:
-        pts, hit, best, size = run(w, a.images, a.imgsz, a.stride)
+        pts, hit, best, size, shared = run(w, a.images, a.imgsz, a.stride)
         print(f"== {w}")
         print(f"{'points inside':>14} {'objects':>8} {'recall@0.5':>10} {'median best IoU':>16} {'median size px':>15}")
         for lo, hi in BINS:
@@ -90,3 +94,5 @@ if __name__ == "__main__":
             print(f"{(str(lo) if lo == hi else f'{lo}-{hi}' if hi < 10**9 else f'{lo}+'):>14} {k.sum():>8} "
                   f"{hit[k].mean():>10.3f} {np.median(best[k]):>16.3f} {np.median(size[k]):>15.1f}")
         print(f"{'all':>14} {len(hit):>8} {hit.mean():>10.3f} {np.median(best):>16.3f}")
+        for name, k in (("own center cell", ~shared), ("shared cell", shared)):
+            print(f"{name:>14} {k.sum():>8} {hit[k].mean():>10.3f} {np.median(best[k]):>16.3f} {np.median(size[k]):>15.1f}")

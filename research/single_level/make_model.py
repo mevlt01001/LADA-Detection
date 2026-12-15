@@ -7,6 +7,9 @@ bins, in strides (see `dfl_bins` in modules/ultralytics_trainer.py; the trainers
 
     python research/single_level/make_model.py --weights yolo11n.pt --out yolo11n-p4.pt
     python research/single_level/make_model.py --weights yolo11n.pt --out yolo11n-p4-o05.pt --dfl-offset 0.5
+    python research/single_level/make_model.py --weights yolo11n.pt --out yolo11n-p4x3.pt --cfg yolo11-p4x3.yaml
+
+With several branches on P4 (yolo11-p4x3.yaml) each branch gets the old stride 16 head's weights.
 """
 import argparse
 import datetime
@@ -27,6 +30,7 @@ def build(weights, out, cfg=HERE / "yolo11-p4.yaml", dfl_offset=0.0, dfl_bins=No
     new = DetectionModel(d, verbose=False)
     head = len(old.model) - 1  # index of the old Detect layer
     level = 1  # the old head's stride 16 branch
+    branches = len(new.model[-1].cv2)
     src, dst = old.state_dict(), new.state_dict()
     copied = {}
     for k, v in src.items():
@@ -37,11 +41,13 @@ def build(weights, out, cfg=HERE / "yolo11-p4.yaml", dfl_offset=0.0, dfl_bins=No
             nk = None
             for branch in ("cv2", "cv3"):
                 if k.startswith(f"model.{head}.{branch}.{level}."):
-                    nk = k.replace(f"model.{head}.{branch}.{level}.", f"model.20.{branch}.0.")
+                    nk = [k.replace(f"model.{head}.{branch}.{level}.", f"model.20.{branch}.{j}.")
+                          for j in range(branches)]
             if k.startswith(f"model.{head}.dfl."):
                 nk = k.replace(f"model.{head}.", "model.20.")
-        if nk in dst and dst[nk].shape == v.shape:
-            copied[nk] = v
+        for key in nk if isinstance(nk, list) else [nk]:
+            if key in dst and dst[key].shape == v.shape:
+                copied[key] = v
     new.load_state_dict(copied, strict=False)
     dfl = new.model[-1].dfl.conv
     bins = torch.arange(dfl.in_channels, dtype=torch.float) - dfl_offset if dfl_bins is None else torch.tensor(dfl_bins)
@@ -58,7 +64,9 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--weights", default="yolo11n.pt")
     p.add_argument("--out", default="yolo11n-p4.pt")
+    p.add_argument("--cfg", default="yolo11-p4.yaml", help="model yaml, in this folder or a path")
     p.add_argument("--dfl-offset", type=float, default=0.0)
     p.add_argument("--dfl-bins", type=lambda x: [float(v) for v in x.split(",")], help="comma separated, in strides")
     a = p.parse_args()
-    build(a.weights, a.out, dfl_offset=a.dfl_offset, dfl_bins=a.dfl_bins)
+    cfg = a.cfg if Path(a.cfg).exists() else HERE / a.cfg
+    build(a.weights, a.out, cfg=cfg, dfl_offset=a.dfl_offset, dfl_bins=a.dfl_bins)
