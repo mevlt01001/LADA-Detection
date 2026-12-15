@@ -203,7 +203,7 @@ so only the ratios between rows count):
 | African Wildlife | GFLOPs | mAP50 / mAP50-95 | 1 thread | 4 threads |
 |---|---|---|---|---|
 | 3 levels, 352 px | 2.0 | 0.918 / 0.744 | 25.3 ms | 15.1 ms |
-| stride 16, LADA+ `r=5`, 416 px | 2.04 | 0.938 / 0.729 | 26.7 ms | 12.7 ms |
+| stride 16, LADA+ `r=5`, 416 px | 2.04 | 0.938 / 0.729 (seed 1: 0.925 / 0.713) | 26.7 ms | 12.7 ms |
 | P5-fused stride 16, LADA+ `r=5`, 416 px | 2.37 | 0.920 / 0.749 | | |
 | P5-fused stride 16, bins -1 .. 14, LADA+ `r=5`, 416 px | 2.37 | 0.929 / 0.754 | 30.7 ms | 15.0 ms |
 | 3 levels, 384 px | 2.39 | 0.932 / 0.759 | 29.8 ms | 17.5 ms |
