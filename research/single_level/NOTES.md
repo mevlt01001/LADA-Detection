@@ -172,7 +172,7 @@ idle machine):
 |---|---|---|---|---|---|---|
 | 3 levels, 352 px | 2.0 | 2541 | 0.631 / 0.413 | 20.7 ms | 11.2 ms | 1.01 ms |
 | stride 16, best, 416 px | 2.04 | 676 | 0.634 / 0.401 | 20.6 ms | 9.6 ms | 0.85 ms |
-| 3 levels, 384 px | 2.39 | 3024 | 0.649 / 0.438 | 24.7 ms | 13.8 ms | 1.24 ms |
+| 3 levels, 384 px | 2.39 | 3024 | 0.649 / 0.438 (seed 1: 0.655 / 0.440) | 24.7 ms | 13.8 ms | 1.24 ms |
 | stride 16, best, 448 px | 2.37 | 784 | 0.638 / 0.407 | | | |
 | stride 16, best, 480 px | 2.72 | 900 | 0.663 / 0.423 (seed 1: 0.658 / 0.423) | 28.1 ms | 12.3 ms | 0.97 ms |
 | 3 levels, 416 px | 2.80 | 3549 | 0.669 / 0.456 | 28.8 ms | 14.9 ms | 1.22 ms |
@@ -183,7 +183,7 @@ What this shows:
 
 - At equal FLOPs the single level is no more accurate than a smaller input. mAP50 is the same or a little higher
   (PPE +0.3 at 2.0 GFLOPs, Wildlife +1.1, +2.0 with `r=5`), mAP50-95 lower (PPE -1.2, Wildlife -1.5 to -3.2). At
-  2.4 GFLOPs the 3-level model at 384 px is ahead on PPE in both (+1.1 / +3.1).
+  2.4 GFLOPs the 3-level model at 384 px is ahead on PPE in both (+1.4 / +3.2 over 448 px).
 - Its box precision is lowest on large objects: AP50-95 at 128 px and more is 4-7 points below the 3-level model at
   352 px. It is on par or ahead below 64 px on Wildlife (few objects there).
 - On one thread the time follows the FLOPs: the single level at 416 px takes as long as the 3-level model at 352 px.
@@ -192,8 +192,9 @@ What this shows:
   less thread synchronization (not measured). NMS is about 1 ms for every model at conf 0.25, so the 3.8 times fewer outputs do not
   show in plain detection.
 
-So, for mAP50 against multi-thread CPU time, the single level is the better model: the same mAP50 as the 3-level
-model at 352 px in 14 % less time, and +1.4 mAP50 over the 3-level model at 384 px in 11 % less time. For mAP50-95 it
+So, for mAP50 against multi-thread CPU time, the single level is the better model (means of two seeds): the same
+mAP50 as the 3-level model at 352 px (+0.4) in 14 % less time, and +0.9 mAP50 over the 3-level model at 384 px in
+11 % less time. For mAP50-95 it
 is not: it is on or below the 3-level curve.
 
 On African Wildlife (large objects) the P5-fused single level (`yolo11-p4f.yaml`, 2.37 GFLOPs) with signed DFL bins
