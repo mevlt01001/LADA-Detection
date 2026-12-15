@@ -1,6 +1,7 @@
 """Build a COCO-pretrained YOLO11 with a single detection level (P4, stride 16).
 
-Neck layers that the new model has (same index and shape) are copied from the 3-level checkpoint. The detection head gets the weights of the old stride 16 head
+Layers that the new model has unchanged (same index, inputs, module and arguments) are copied from the 3-level
+checkpoint. The detection head gets the weights of the old stride 16 head
 where the shapes match (the box branch fully, the class branch partly). `--dfl-offset` shifts the DFL bins down by
 that many strides, so an anchor point up to that far outside a box can regress it; `--dfl-bins` sets any increasing
 bins, in strides (see `dfl_bins` in modules/ultralytics_trainer.py; the trainers there follow the bins).
@@ -32,11 +33,13 @@ def build(weights, out, cfg=HERE / "yolo11-p4.yaml", dfl_offset=0.0, dfl_bins=No
     level = 1  # the old head's stride 16 branch
     branches = len(new.model[-1].cv2)
     src, dst = old.state_dict(), new.state_dict()
+    layers = lambda y: y["backbone"] + y["head"]
+    same = {i for i, (a, b) in enumerate(zip(layers(old.yaml), layers(d))) if a == b}  # neck layers kept as they are
     copied = {}
     for k, v in src.items():
         i = int(k.split(".")[1])
         if i < head:
-            nk = k  # same layer of the neck, copied where the new model has it with the same shape
+            nk = k if i in same else None
         else:
             nk = None
             for branch in ("cv2", "cv3"):
