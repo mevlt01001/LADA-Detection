@@ -63,10 +63,13 @@ Ultralytics checkpoints, and the trainers in `modules/ultralytics_trainer.py` ad
 |---|---|---|---|
 | bins 0 .. 15 | 0.613 / 0.390 | 0.156 | 0.672 |
 | bins -0.5 .. 14.5 | 0.617 / 0.391 | 0.212 | 0.690 |
-| bins -1 .. 14, gt sides enlarged to 40 px for the candidates (`min_size=40`) | 0.634 / 0.401 | 0.240 | 0.702 |
+| bins 0 .. 15, gt sides enlarged to 40 px for the candidates (`min_size=40`) | 0.617 / 0.399 | | |
+| bins -1 .. 14, `min_size=40` | 0.634 / 0.401 | 0.240 | 0.702 |
+| bins -1 .. 14, `min_size=40`, seed 1 | 0.633 / 0.399 | | |
 
-The shift alone finds more of the smallest objects but barely moves mAP. With a wider candidate region for small
-objects it gains 2.1 / 1.1 points. TAL does not gain from the shift (0.539 / 0.359 without, 0.540 / 0.360 with -0.5):
+The shift alone finds more of the smallest objects but barely moves mAP. The wider candidate region for small
+objects raises mAP50-95 (+0.9); with both, mAP50 also rises (+2.1). The best single-level setting so far, repeated
+with a second seed. TAL does not gain from the shift (0.539 / 0.359 without, 0.540 / 0.360 with -0.5):
 on one level its conflict resolution, not the box parametrization, loses the small objects (recall 0.38 for objects
 with one grid point inside, 0.57-0.62 with LADA+).
 
@@ -92,7 +95,22 @@ limits the large objects.
 
 On one level TAL is better than LADA+ on forklift (0.788 / 0.499) and on African Wildlife mAP50-95 (0.726 against
 0.713). LADA+ only takes candidates within 2.5 strides of the object's center (EPCP, as in the paper): 80 px for a
-large object on the stride 32 level of the 3-level model, 40 px on a single stride 16 level. Next: r=5.
+large object on the stride 32 level of the 3-level model, 40 px on a single stride 16 level. With r=5 (80 px):
+
+| stride 16, LADA+ | Construction-PPE | African Wildlife |
+|---|---|---|
+| r=2.5 | 0.634 / 0.401 (bins -1 .. 14, `min_size=40`) | 0.929 / 0.713 |
+| r=5 | 0.625 / 0.393 (same) | 0.938 / 0.729 |
+
+r=5 helps on African Wildlife, where it beats single-level TAL, but not on Construction-PPE (Person 0.833 / 0.596,
+forklift 0.722 / 0.415).
+
+`yolo11-p4f.yaml` keeps the neck's P5 branch, upsamples it and fuses it into P4 before the single stride 16 head
+(2.37 GFLOPs). With bins -1 .. 14 and `min_size=40` it gives 0.622 / 0.401: better boxes for the large classes
+(AP50-95 Person 0.634, forklift 0.469) but lower mAP50 on the small ones, so no gain overall.
+
+The remaining mAP50-95 gap is spread over all classes, small ones included (goggles 0.363 against 0.473, gloves
+0.430 against 0.486): the boxes from stride 16 features are less precise than from stride 8 ones.
 
 ## Objects sharing a grid cell
 
