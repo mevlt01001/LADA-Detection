@@ -146,9 +146,9 @@ YOLO11n costs about 2.0 GFLOPs, the same as the stride 16 model at 416 px. 30 ep
 | | GFLOPs | outputs | Construction-PPE | African Wildlife |
 |---|---|---|---|---|
 | 3 levels, TAL, 416 px | 2.80 | 3549 | 0.669 / 0.456 | 0.944 / 0.771 |
-| 3 levels, TAL, 352 px | 2.0 | 2541 | 0.631 / 0.413 | 0.918 / 0.744 |
+| 3 levels, TAL, 352 px | 2.0 | 2541 | 0.631 / 0.413 (seed 1: 0.629 / 0.413) | 0.918 / 0.744 |
 | stride 16, TAL, 416 px | 2.04 | 676 | 0.539 / 0.359 | 0.928 / 0.726 |
-| stride 16, best setting, 416 px | 2.04 | 676 | 0.634 / 0.401 | 0.929 / 0.712 (`r=5`: 0.938 / 0.729) |
+| stride 16, best setting, 416 px | 2.04 | 676 | 0.634 / 0.401 (seed 1: 0.633 / 0.399) | 0.929 / 0.712 (`r=5`: 0.938 / 0.729) |
 | stride 16, best setting, 480 px | 2.72 | 900 | 0.663 / 0.423 | |
 
 By size, with sizes measured at 416 px for both models (`size_ap.py --size-imgsz 416`), AP50 / AP50-95:
