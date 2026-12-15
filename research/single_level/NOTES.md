@@ -17,6 +17,20 @@ trained with TAL.
 | 3 levels (8, 16, 32) | 2.62 M | 2.80 | 3549 |
 | stride 16 only | 1.79 M | 2.04 | 676 |
 
+## Summary so far (Construction-PPE, mAP50 / mAP50-95, seed 0)
+
+| | 30 epochs | 60 epochs |
+|---|---|---|
+| 3 levels, TAL (target) | 0.669 / 0.456 | 0.681 / 0.468 |
+| stride 16, TAL | 0.539 / 0.359 | 0.568 / 0.379 |
+| stride 16, LADA+ | 0.613 / 0.390 | |
+| stride 16, LADA+ `min_size=40`, DFL bins -1 .. 14 (best) | 0.634 / 0.401 (seed 1: 0.633 / 0.399) | 0.658 / 0.422 |
+| the same at 480 px (2.72 GFLOPs, about the 3-level cost) | 0.663 / 0.423 | |
+
+The best stride 16 setting closes 73 % (30 epochs) and 80 % (60 epochs) of the mAP50 gap between single-level TAL and
+the 3-level model, and 43-48 % of the mAP50-95 gap. At about the same compute (480 px) mAP50 is within 0.6 points of
+the 3-level model; mAP50-95 stays 3.3 points behind. The rest of this file is how we got there.
+
 ## Baselines (mAP50 / mAP50-95, seed 0)
 
 | | Construction-PPE | African Wildlife |
@@ -26,8 +40,7 @@ trained with TAL.
 | stride 16, LADA+ | 0.613 / 0.390 | 0.929 / 0.713 |
 | stride 16, LADA+, 480 px input (2.72 GFLOPs, about the 3-level cost) | 0.632 / 0.416 | |
 
-On one level LADA+ is well ahead of TAL on Construction-PPE (+7.4 mAP50). At the same compute (480 px input) the
-single level is still 3.7 / 4.0 points behind.
+On one level LADA+ is well ahead of TAL on Construction-PPE (+7.4 mAP50).
 
 ## Where the single level loses (Construction-PPE)
 
@@ -111,6 +124,10 @@ forklift 0.722 / 0.415).
 
 The remaining mAP50-95 gap is spread over all classes, small ones included (goggles 0.363 against 0.473, gloves
 0.430 against 0.486): the boxes from stride 16 features are less precise than from stride 8 ones.
+
+`yolo11-p4s.yaml` folds the P3 map (stride 8) into stride 16 by space-to-depth (Focus) and fuses it into P4, so the
+head sees the stride 8 detail (2.22 GFLOPs). With the best setting it gives 0.619 / 0.389 (medium AP50-95 0.437), no
+better than plain P4.
 
 ## Objects sharing a grid cell
 
