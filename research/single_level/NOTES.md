@@ -23,9 +23,11 @@ trained with TAL.
 |---|---|---|
 | 3 levels, TAL (target) | 0.669 / 0.456 | 0.944 / 0.771 |
 | stride 16, TAL | 0.539 / 0.359 | 0.928 / 0.726 |
-| stride 16, LADA+ | 0.613 / 0.390 | |
+| stride 16, LADA+ | 0.613 / 0.390 | 0.929 / 0.713 |
+| stride 16, LADA+, 480 px input (2.72 GFLOPs, about the 3-level cost) | 0.632 / 0.416 | |
 
-On one level LADA+ is well ahead of TAL on Construction-PPE (+7.4 mAP50).
+On one level LADA+ is well ahead of TAL on Construction-PPE (+7.4 mAP50). At the same compute (480 px input) the
+single level is still 3.7 / 4.0 points behind.
 
 ## Where the single level loses (Construction-PPE)
 
@@ -56,3 +58,36 @@ point inside.
 `make_model.py --dfl-offset k` shifts the DFL bins from 0 .. 15 to -k .. 15 - k strides, so a point up to k strides
 outside a box can predict it. The shift is stored in the model's frozen DFL weights: checkpoints stay plain
 Ultralytics checkpoints, and the trainers in `modules/ultralytics_trainer.py` adapt the loss to it.
+
+| stride 16, LADA+, Construction-PPE | mAP50 / mAP50-95 | recall@0.5, 0 points inside | all |
+|---|---|---|---|
+| bins 0 .. 15 | 0.613 / 0.390 | 0.156 | 0.672 |
+| bins -0.5 .. 14.5 | 0.617 / 0.391 | 0.212 | 0.690 |
+
+The shift finds more of the smallest objects but barely moves mAP.
+
+## Large objects
+
+By class (AP50 / AP50-95, Ultralytics validation), the single level loses most on two classes of large objects:
+
+| class | 3 levels, TAL | stride 16, TAL | stride 16, bins -0.5 .. 14.5, LADA+ |
+|---|---|---|---|
+| Person | 0.877 / 0.706 | 0.824 / 0.614 | 0.836 / 0.608 |
+| forklift | 0.791 / 0.578 | 0.788 / 0.499 | 0.740 / 0.438 |
+
+With 16 bins a stride 16 head predicts distances up to 15 strides, 240 px. In the training set 29 % of the Person
+and 48 % of the forklift boxes have a longer side above 240 px (on the 416 px input), so points away from their center
+get clamped targets. The 3-level model predicts them at stride 32 (up to 480 px). Shifting the bins down shortens the
+range to 232 px, and forklift gets worse.
+
+Uneven bins keep the head's size and pretrained weights and widen the range:
+`-0.5, 0, 0.5, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 14, 16, 18` strides (half-stride steps near 0 for small objects,
+2-stride steps, like the stride 32 level, above 6; up to 288 px).
+
+## Objects sharing a grid cell
+
+822 of the 2961 objects (median 12 px) have their center in the same stride 16 cell as another object. Recall at
+IoU 0.5: 3 levels, TAL 0.494; stride 16, TAL 0.273. A point predicts one box, and the 3-level model puts such pairs,
+which usually differ in size, on different levels. `yolo11-p4x3.yaml` keeps the single stride 16 feature map but has
+three detection branches on it (2.48 GFLOPs); the assigner option `level_sizes` routes each object to one branch by its
+longer side.
