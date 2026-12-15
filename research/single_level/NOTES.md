@@ -174,7 +174,7 @@ idle machine):
 | stride 16, best, 416 px | 2.04 | 676 | 0.634 / 0.401 | 20.6 ms | 9.6 ms | 0.85 ms |
 | 3 levels, 384 px | 2.39 | 3024 | 0.649 / 0.438 | 24.7 ms | 13.8 ms | 1.24 ms |
 | stride 16, best, 448 px | 2.37 | 784 | 0.638 / 0.407 | | | |
-| stride 16, best, 480 px | 2.72 | 900 | 0.663 / 0.423 | 28.1 ms | 12.3 ms | 0.97 ms |
+| stride 16, best, 480 px | 2.72 | 900 | 0.663 / 0.423 (seed 1: 0.658 / 0.423) | 28.1 ms | 12.3 ms | 0.97 ms |
 | 3 levels, 416 px | 2.80 | 3549 | 0.669 / 0.456 | 28.8 ms | 14.9 ms | 1.22 ms |
 
 ONNX graph: 3 levels 320 nodes (88 Conv) at any input size; stride 16 237 nodes (62 Conv).
