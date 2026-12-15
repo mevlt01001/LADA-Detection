@@ -420,3 +420,33 @@ def test_dynamic_k_min():
     asg = LADAAssigner(strides, nc, select="dynamic_k", dk_min=4)
     assert int(asg(scores, far, anc, labels, gt, mask)[3].sum()) == 4
     assert "dk_min=4" in asg.extra_repr()
+
+
+def test_signed_dfl_offset():
+    from ultralytics import YOLO
+    from ultralytics.cfg import get_cfg
+    from ultralytics.utils.loss import BboxLoss
+
+    from modules.ultralytics_trainer import SignedBboxLoss, apply_assigner, dfl_offset
+
+    model = YOLO("yolo11n.yaml").model
+    model.args = get_cfg()
+    assert dfl_offset(model) == 0
+    assert not isinstance(apply_assigner(model, verbose=False).bbox_loss, SignedBboxLoss)  # standard head unchanged
+
+    dfl = model.model[-1].dfl.conv
+    dfl.weight.data[:] = (torch.arange(16.0) - 0.5).view(dfl.weight.shape)
+    criterion = apply_assigner(model, verbose=False)
+    assert dfl_offset(model) == 0.5 and isinstance(criterion.bbox_loss, SignedBboxLoss)
+    assert torch.equal(criterion.proj, torch.arange(16.0) - 0.5)  # the loss decodes like the model
+
+    # offset 0 is Ultralytics' BboxLoss; with an offset, an anchor outside the box is not clamped to the box edge
+    torch.manual_seed(0)
+    anc = torch.tensor([[2.5, 2.5], [5.5, 5.5]])
+    target = torch.tensor([[[1.0, 1.0, 4.0, 4.0], [5.6, 5.0, 6.0, 5.4]]])
+    pred_dist, pred = torch.randn(1, 2, 64), target + 0.1
+    args = (pred_dist, pred, anc, target, torch.ones(1, 2, 1), torch.tensor(2.0), torch.ones(1, 2, dtype=torch.bool),
+            torch.tensor([416.0, 416.0]), torch.ones(2, 1))
+    for a, b in zip(SignedBboxLoss(16, 0.0)(*args), BboxLoss(16)(*args)):
+        assert torch.allclose(a, b)
+    assert SignedBboxLoss(16, 0.5)(*args)[1] != SignedBboxLoss(16, 0.0)(*args)[1]

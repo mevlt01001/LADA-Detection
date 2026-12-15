@@ -1,9 +1,12 @@
 """Build a COCO-pretrained YOLO11 with a single detection level (P4, stride 16).
 
 Layers 0-19 are copied from the 3-level checkpoint. The detection head gets the weights of the old stride 16 head
-where the shapes match (the box branch fully, the class branch partly).
+where the shapes match (the box branch fully, the class branch partly). `--dfl-offset` shifts the DFL bins down by
+that many strides, so an anchor point up to that far outside a box can regress it (see `dfl_offset` in
+modules/ultralytics_trainer.py); the trainers there follow the shift.
 
     python research/single_level/make_model.py --weights yolo11n.pt --out yolo11n-p4.pt
+    python research/single_level/make_model.py --weights yolo11n.pt --out yolo11n-p4-o05.pt --dfl-offset 0.5
 """
 import argparse
 import datetime
@@ -17,7 +20,7 @@ from ultralytics.nn.tasks import DetectionModel
 HERE = Path(__file__).parent
 
 
-def build(weights, out, cfg=HERE / "yolo11-p4.yaml"):
+def build(weights, out, cfg=HERE / "yolo11-p4.yaml", dfl_offset=0.0):
     old = YOLO(weights).model.float()
     d = yaml.safe_load(Path(cfg).read_text())
     d["scale"], d["nc"] = old.yaml.get("scale", "n"), old.yaml["nc"]  # same size and classes as the old model
@@ -40,6 +43,8 @@ def build(weights, out, cfg=HERE / "yolo11-p4.yaml"):
         if nk in dst and dst[nk].shape == v.shape:
             copied[nk] = v
     new.load_state_dict(copied, strict=False)
+    dfl = new.model[-1].dfl.conv
+    dfl.weight.data[:] = (torch.arange(dfl.in_channels, dtype=torch.float) - dfl_offset).view(dfl.weight.shape)
     new.names = old.names
     torch.save({"model": new.half(), "train_args": {}, "date": datetime.datetime.now().isoformat(),
                 "version": __version__}, out)
@@ -50,5 +55,6 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--weights", default="yolo11n.pt")
     p.add_argument("--out", default="yolo11n-p4.pt")
+    p.add_argument("--dfl-offset", type=float, default=0.0)
     a = p.parse_args()
-    build(a.weights, a.out)
+    build(a.weights, a.out, dfl_offset=a.dfl_offset)

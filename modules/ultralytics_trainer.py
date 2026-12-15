@@ -3,8 +3,11 @@ try:
 except ImportError:  # older ultralytics
     from ultralytics.utils.torch_utils import de_parallel
 from ultralytics.models.yolo.detect import DetectionTrainer
+from ultralytics.nn.modules.block import DFL
 from ultralytics.utils import LOGGER
-from ultralytics.utils.loss import v8DetectionLoss
+from ultralytics.utils.loss import DFLoss, v8DetectionLoss
+from ultralytics.utils.metrics import bbox_iou
+from ultralytics.utils.tal import bbox2dist
 
 import torch
 
@@ -69,6 +72,47 @@ class FlooredBboxLoss(torch.nn.Module):
 CLS_LOSSES = {"bce": None, "vfl": VarifocalBCE, "qfl": QualityFocalBCE}
 
 
+def dfl_offset(model) -> float:
+    """
+    How far, in strides, an anchor point may lie outside a box and still regress it: minus the first DFL bin. A
+    standard head (bins 0 .. reg_max - 1) gives 0. A head whose DFL weights are `arange(reg_max) - offset` predicts
+    signed distances, so the nearest anchor point of a box smaller than the stride can predict it. The offset is
+    stored in the model's own (frozen) DFL weights, so its checkpoints predict and export with plain Ultralytics.
+    """
+    dfl = getattr(de_parallel(model).model[-1], "dfl", None)
+    return 0.0 - float(dfl.conv.weight.detach().flatten()[0]) if isinstance(dfl, DFL) else 0.0
+
+
+class SignedBboxLoss(torch.nn.Module):
+    """`BboxLoss` (CIoU and DFL) for a head with DFL bins shifted down by `offset` strides: the DFL targets are the
+    signed distances plus the offset, so anchor points up to `offset` strides outside the box are not clamped."""
+
+    def __init__(self, reg_max: int, offset: float):
+        super().__init__()
+        self.dfl_loss, self.offset = DFLoss(reg_max), offset
+
+    def forward(self, pred_dist, pred_bboxes, anchor_points, target_bboxes, target_scores, target_scores_sum,
+                fg_mask, *args, **kwargs):
+        fg = fg_mask.nonzero(as_tuple=True)
+        weight = target_scores[fg].sum(-1, keepdim=True)
+        iou = bbox_iou(pred_bboxes[fg], target_bboxes[fg], xywh=False, CIoU=True)
+        loss_iou = ((1.0 - iou) * weight).sum() / target_scores_sum
+        target = bbox2dist(anchor_points, target_bboxes)[fg] + self.offset
+        loss_dfl = self.dfl_loss(pred_dist[fg].view(-1, self.dfl_loss.reg_max), target) * weight
+        return loss_iou, loss_dfl.sum() / target_scores_sum
+
+
+def match_dfl(criterion, model, verbose: bool = False):
+    """Makes a `v8DetectionLoss` decode and supervise boxes like the model's DFL head (see `dfl_offset`)."""
+    offset = dfl_offset(model)
+    if offset:
+        criterion.proj = torch.arange(criterion.reg_max, dtype=torch.float, device=criterion.proj.device) - offset
+        criterion.bbox_loss = SignedBboxLoss(criterion.reg_max, offset)
+        if verbose:
+            LOGGER.info(f"Signed box distances: DFL bins start at {-offset} strides")
+    return criterion
+
+
 def _assigner_cls(assigner):
     if isinstance(assigner, str):
         if assigner.lower() not in ASSIGNERS:
@@ -92,6 +136,7 @@ def apply_assigner(model, assigner="lada+", verbose: bool = True, cls_loss: str 
     if not isinstance(criterion, v8DetectionLoss):
         raise NotImplementedError(
             f"{cls.__name__} supports v8DetectionLoss based models only, got {type(criterion).__name__}.")
+    match_dfl(criterion, model, verbose)
     criterion.assigner = cls(strides=criterion.stride.tolist(), nc=criterion.nc, **kwargs)
     if cls_loss not in CLS_LOSSES:
         raise ValueError(f"Unknown cls_loss {cls_loss!r}, expected one of {list(CLS_LOSSES)}.")
@@ -182,4 +227,24 @@ class LADAPaperDetectionTrainer(LADADetectionTrainer):
     assigner = "lada"
 
 
-TRAINERS = {"lada+": LADADetectionTrainer, "lada": LADAPaperDetectionTrainer}
+class TALDetectionTrainer(DetectionTrainer):
+    """Ultralytics' own training (TaskAlignedAssigner); its loss only follows a shifted DFL head (`dfl_offset`). For a
+    standard head it is the plain `DetectionTrainer`. The TAL reference for `benchmark.py`."""
+
+    def _match(self):
+        for i, m in enumerate((self.model, getattr(getattr(self, "ema", None), "ema", None))):
+            m = de_parallel(m) if m is not None else None
+            if m is not None and dfl_offset(m) and not isinstance(
+                    getattr(getattr(m, "criterion", None), "bbox_loss", None), SignedBboxLoss):
+                m.criterion = match_dfl(m.init_criterion(), m, verbose=i == 0)
+
+    def _setup_train(self, *args, **kwargs):
+        super()._setup_train(*args, **kwargs)
+        self._match()
+
+    def validate(self):
+        self._match()
+        return super().validate()
+
+
+TRAINERS = {"tal": TALDetectionTrainer, "lada+": LADADetectionTrainer, "lada": LADAPaperDetectionTrainer}
