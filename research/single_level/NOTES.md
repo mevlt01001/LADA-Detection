@@ -198,29 +198,30 @@ mAP50 as the 3-level model at 352 px (+0.4) in 14 % less time, and +0.9 mAP50 ov
 is not: it is on or below the 3-level curve.
 
 On African Wildlife (large objects) the P5-fused single level (`yolo11-p4f.yaml`, 2.37 GFLOPs) with signed DFL bins
--1 .. 14 and LADA+ `r=5` closes the large-object gap. Seed 0; time on the local machine (slower than the one above,
-so only the ratios between rows count):
+-1 .. 14 and LADA+ `r=5` closes most of the large-object gap. Means of two seeds (seed 0 / seed 1 in brackets); time on
+the local machine (slower than the one above, so only the ratios between rows count):
 
 | African Wildlife | GFLOPs | mAP50 / mAP50-95 | 1 thread | 4 threads |
 |---|---|---|---|---|
-| 3 levels, 352 px | 2.0 | 0.918 / 0.744 | 25.3 ms | 15.1 ms |
-| stride 16, LADA+ `r=5`, 416 px | 2.04 | 0.938 / 0.729 (seed 1: 0.925 / 0.713) | 26.7 ms | 12.7 ms |
-| P5-fused stride 16, LADA+ `r=5`, 416 px | 2.37 | 0.920 / 0.749 | | |
-| P5-fused stride 16, bins -1 .. 14, LADA+ `r=5`, 416 px | 2.37 | 0.929 / 0.754 | 30.7 ms | 15.0 ms |
-| 3 levels, 384 px | 2.39 | 0.932 / 0.759 | 29.8 ms | 17.5 ms |
-| 3 levels, 416 px | 2.80 | 0.944 / 0.771 | 35.2 ms | 20.1 ms |
+| 3 levels, 352 px | 2.0 | 0.925 / 0.755 (0.918 / 0.744, 0.932 / 0.766) | 25.3 ms | 15.1 ms |
+| stride 16, LADA+ `r=5`, 416 px | 2.04 | 0.932 / 0.721 (0.938 / 0.729, 0.925 / 0.713) | 26.7 ms | 12.7 ms |
+| P5-fused stride 16, LADA+ `r=5`, 416 px (seed 0) | 2.37 | 0.920 / 0.749 | | |
+| P5-fused stride 16, bins -1 .. 14, LADA+ `r=5`, 416 px | 2.37 | 0.933 / 0.751 (0.929 / 0.754, 0.938 / 0.748) | 30.7 ms | 15.0 ms |
+| 3 levels, 384 px | 2.39 | 0.941 / 0.768 (0.932 / 0.759, 0.950 / 0.778) | 29.8 ms | 17.5 ms |
+| 3 levels, 416 px (seeds 0 and 2) | 2.80 | 0.948 / 0.777 | 35.2 ms | 20.1 ms |
 
-By size (sizes at 416 px), AP50 / AP50-95:
+By size (sizes at 416 px, seed 0), AP50 / AP50-95:
 
 | African Wildlife | 0-32 | 32-64 | 64-128 | 128-256 | 256+ |
 |---|---|---|---|---|---|
 | 3 levels, 384 px | .315 / .110 | .814 / .519 | .862 / .600 | .948 / .816 | .965 / .829 |
 | P5-fused, bins -1 .. 14, `r=5` | .667 / .155 | .894 / .596 | .889 / .634 | .953 / .808 | .951 / .829 |
 
-At the same 4-thread time as the 3-level model at 352 px it is +1.1 mAP50 and +1.0 mAP50-95; against the 3-level
-model at 384 px it is 14 % faster at -0.3 / -0.5. The plain single level is the fastest point on this curve. On
-Construction-PPE the P5-fused model does not help (0.622 / 0.401 at 2.37 GFLOPs). One seed each; the seed-to-seed
-spread on Wildlife is about 1 point.
+The seed-to-seed spread on Wildlife is large (up to 1.8 points), so only the bigger differences count. At the same
+4-thread time as the 3-level model at 352 px the P5-fused model is +0.8 mAP50 and -0.4 mAP50-95, a tie; against the
+3-level model at 384 px it is 14 % faster at -0.8 / -1.7. The plain single level is the fastest point (16 % faster
+than the 3-level model at 352 px) with +0.7 mAP50 and -3.4 mAP50-95. On Construction-PPE the P5-fused model does not
+help (0.622 / 0.401 at 2.37 GFLOPs).
 
 The single level is worth it where these count:
 
