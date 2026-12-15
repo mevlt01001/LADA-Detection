@@ -422,31 +422,41 @@ def test_dynamic_k_min():
     assert "dk_min=4" in asg.extra_repr()
 
 
-def test_signed_dfl_offset():
+def test_dfl_bins():
     from ultralytics import YOLO
     from ultralytics.cfg import get_cfg
-    from ultralytics.utils.loss import BboxLoss
+    from ultralytics.utils.loss import BboxLoss, DFLoss
 
-    from modules.ultralytics_trainer import SignedBboxLoss, apply_assigner, dfl_offset
+    from modules.ultralytics_trainer import BinnedBboxLoss, BinnedDFLoss, apply_assigner, dfl_bins
 
     model = YOLO("yolo11n.yaml").model
     model.args = get_cfg()
-    assert dfl_offset(model) == 0
-    assert not isinstance(apply_assigner(model, verbose=False).bbox_loss, SignedBboxLoss)  # standard head unchanged
+    assert dfl_bins(model) is None
+    assert not isinstance(apply_assigner(model, verbose=False).bbox_loss, BinnedBboxLoss)  # standard head unchanged
 
+    bins = torch.arange(16.0) - 0.5
     dfl = model.model[-1].dfl.conv
-    dfl.weight.data[:] = (torch.arange(16.0) - 0.5).view(dfl.weight.shape)
+    dfl.weight.data[:] = bins.view(dfl.weight.shape)
     criterion = apply_assigner(model, verbose=False)
-    assert dfl_offset(model) == 0.5 and isinstance(criterion.bbox_loss, SignedBboxLoss)
-    assert torch.equal(criterion.proj, torch.arange(16.0) - 0.5)  # the loss decodes like the model
+    assert torch.equal(dfl_bins(model), bins) and isinstance(criterion.bbox_loss, BinnedBboxLoss)
+    assert torch.equal(criterion.proj, bins)  # the loss decodes like the model
 
-    # offset 0 is Ultralytics' BboxLoss; with an offset, an anchor outside the box is not clamped to the box edge
+    # equal to Ultralytics' DFL loss for the standard and the shifted bins
     torch.manual_seed(0)
+    pred, target = torch.randn(40, 16), torch.rand(10, 4) * 18 - 1
+    assert torch.allclose(BinnedDFLoss(torch.arange(16.0))(pred, target), DFLoss(16)(pred, target.clone()))
+    assert torch.allclose(BinnedDFLoss(bins)(pred, target), DFLoss(16)(pred, target + 0.5))
+    # uneven bins: a target on a bin puts all weight there
+    uneven = torch.tensor([-0.5, 0, 0.5, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24.0])
+    hot = torch.full((4, 16), -30.0)
+    hot[torch.arange(4), torch.tensor([1, 6, 10, 13])] = 30.0
+    assert BinnedDFLoss(uneven)(hot, torch.tensor([[0.0, 3.0, 8.0, 16.0]])).item() < 1e-6
+
+    # standard bins give Ultralytics' BboxLoss; shifted bins do not clamp an anchor outside its box
     anc = torch.tensor([[2.5, 2.5], [5.5, 5.5]])
-    target = torch.tensor([[[1.0, 1.0, 4.0, 4.0], [5.6, 5.0, 6.0, 5.4]]])
-    pred_dist, pred = torch.randn(1, 2, 64), target + 0.1
-    args = (pred_dist, pred, anc, target, torch.ones(1, 2, 1), torch.tensor(2.0), torch.ones(1, 2, dtype=torch.bool),
-            torch.tensor([416.0, 416.0]), torch.ones(2, 1))
-    for a, b in zip(SignedBboxLoss(16, 0.0)(*args), BboxLoss(16)(*args)):
+    box = torch.tensor([[[1.0, 1.0, 4.0, 4.0], [5.6, 5.0, 6.0, 5.4]]])
+    args = (torch.randn(1, 2, 64), box + 0.1, anc, box, torch.ones(1, 2, 1), torch.tensor(2.0),
+            torch.ones(1, 2, dtype=torch.bool), torch.tensor([416.0, 416.0]), torch.ones(2, 1))
+    for a, b in zip(BinnedBboxLoss(torch.arange(16.0))(*args), BboxLoss(16)(*args)):
         assert torch.allclose(a, b)
-    assert SignedBboxLoss(16, 0.5)(*args)[1] != SignedBboxLoss(16, 0.0)(*args)[1]
+    assert BinnedBboxLoss(bins)(*args)[1] != BinnedBboxLoss(torch.arange(16.0))(*args)[1]
