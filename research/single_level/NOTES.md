@@ -146,7 +146,7 @@ YOLO11n costs about 2.0 GFLOPs, the same as the stride 16 model at 416 px. 30 ep
 | | GFLOPs | outputs | Construction-PPE | African Wildlife |
 |---|---|---|---|---|
 | 3 levels, TAL, 416 px | 2.80 | 3549 | 0.669 / 0.456 | 0.944 / 0.771 |
-| 3 levels, TAL, 352 px | 2.0 | 2541 | 0.631 / 0.413 (seed 1: 0.629 / 0.413) | 0.918 / 0.744 |
+| 3 levels, TAL, 352 px | 2.0 | 2541 | 0.631 / 0.413 (seed 1: 0.629 / 0.413) | 0.918 / 0.744 (seed 1: 0.932 / 0.766) |
 | stride 16, TAL, 416 px | 2.04 | 676 | 0.539 / 0.359 | 0.928 / 0.726 |
 | stride 16, best setting, 416 px | 2.04 | 676 | 0.634 / 0.401 (seed 1: 0.633 / 0.399) | 0.929 / 0.712 (`r=5`: 0.938 / 0.729) |
 | stride 16, best setting, 480 px | 2.72 | 900 | 0.663 / 0.423 | |
@@ -182,7 +182,7 @@ ONNX graph: 3 levels 320 nodes (88 Conv) at any input size; stride 16 237 nodes 
 What this shows:
 
 - At equal FLOPs the single level is no more accurate than a smaller input. mAP50 is the same or a little higher
-  (PPE +0.3 at 2.0 GFLOPs, Wildlife +1.1, +2.0 with `r=5`), mAP50-95 lower (PPE -1.2, Wildlife -1.5 to -3.2). At
+  (two-seed means: PPE +0.4 at 2.0 GFLOPs, Wildlife +0.7 with `r=5`), mAP50-95 lower (PPE -1.3, Wildlife -3.4). At
   2.4 GFLOPs the 3-level model at 384 px is ahead on PPE in both (+1.4 / +3.2 over 448 px).
 - Its box precision is lowest on large objects: AP50-95 at 128 px and more is 4-7 points below the 3-level model at
   352 px. It is on par or ahead below 64 px on Wildlife (few objects there).
