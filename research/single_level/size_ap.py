@@ -6,6 +6,7 @@ Ultralytics validation settings (conf 0.001, NMS IoU 0.7, at most 300 boxes).
 
     python research/single_level/size_ap.py --weights best.pt --images path/to/images/val --imgsz 416
     python research/single_level/size_ap.py ... --edges 0 8 16 32 64 128   # finer buckets
+    python research/single_level/size_ap.py ... --imgsz 352 --size-imgsz 416  # sizes as they are at 416 px
 """
 import argparse
 import contextlib
@@ -41,7 +42,7 @@ def buckets(edges):
                                 for lo, hi in zip(edges[:-1], edges[1:])]
 
 
-def evaluate(weights, images, imgsz=416, batch=16, bucket_list=BUCKETS):
+def evaluate(weights, images, imgsz=416, batch=16, bucket_list=BUCKETS, size_imgsz=None):
     files = sorted(p for p in Path(images).iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png"))
     model = YOLO(weights)
     nc = len(model.names)
@@ -53,7 +54,7 @@ def evaluate(weights, images, imgsz=416, batch=16, bucket_list=BUCKETS):
         for f, r in zip(chunk, results):
             iid = len(imgs) + 1
             w, h = Image.open(f).size
-            scale = imgsz / max(w, h)  # pixels on the network input per image pixel
+            scale = (size_imgsz or imgsz) / max(w, h)  # pixels on the (reference) network input per image pixel
             imgs.append({"id": iid, "width": w, "height": h})
             lp = label_path(f)
             rows = [l.split() for l in lp.read_text().splitlines() if l.strip()] if lp.exists() else []
@@ -94,9 +95,10 @@ if __name__ == "__main__":
     ap.add_argument("--images", required=True)
     ap.add_argument("--imgsz", type=int, default=416)
     ap.add_argument("--edges", type=float, nargs="+", help="bucket edges in px, e.g. 0 8 16 32 64 128")
+    ap.add_argument("--size-imgsz", type=int, help="measure object sizes at this input size (default: --imgsz)")
     a = ap.parse_args()
     bl = buckets(a.edges) if a.edges else BUCKETS
     print(f"{'weights':<40} {'size':>7} {'objects':>8} {'AP50':>6} {'AP50-95':>8} {'AR50':>6}")
     for w in a.weights:
-        for name, m in evaluate(w, a.images, a.imgsz, bucket_list=bl).items():
+        for name, m in evaluate(w, a.images, a.imgsz, bucket_list=bl, size_imgsz=a.size_imgsz).items():
             print(f"{w[-40:]:<40} {name:>7} {m['objects']:>8} {m['AP50']:>6.3f} {m['AP50-95']:>8.3f} {m['AR50']:>6.3f}")
