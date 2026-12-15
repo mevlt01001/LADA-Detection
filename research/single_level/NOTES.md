@@ -63,8 +63,12 @@ Ultralytics checkpoints, and the trainers in `modules/ultralytics_trainer.py` ad
 |---|---|---|---|
 | bins 0 .. 15 | 0.613 / 0.390 | 0.156 | 0.672 |
 | bins -0.5 .. 14.5 | 0.617 / 0.391 | 0.212 | 0.690 |
+| bins -1 .. 14, gt sides enlarged to 40 px for the candidates (`min_size=40`) | 0.634 / 0.401 | 0.240 | 0.702 |
 
-The shift finds more of the smallest objects but barely moves mAP.
+The shift alone finds more of the smallest objects but barely moves mAP. With a wider candidate region for small
+objects it gains 2.1 / 1.1 points. TAL does not gain from the shift (0.539 / 0.359 without, 0.540 / 0.360 with -0.5):
+on one level its conflict resolution, not the box parametrization, loses the small objects (recall 0.38 for objects
+with one grid point inside, 0.57-0.62 with LADA+).
 
 ## Large objects
 
@@ -82,7 +86,13 @@ range to 232 px, and forklift gets worse.
 
 Uneven bins keep the head's size and pretrained weights and widen the range:
 `-0.5, 0, 0.5, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 14, 16, 18` strides (half-stride steps near 0 for small objects,
-2-stride steps, like the stride 32 level, above 6; up to 288 px).
+2-stride steps, like the stride 32 level, above 6; up to 288 px). This does not help: 0.609 / 0.378, forklift
+0.749 / 0.431, Person 0.847 / 0.588; the median IoU of the best box drops from 0.774 to 0.757. The range is not what
+limits the large objects.
+
+On one level TAL is better than LADA+ on forklift (0.788 / 0.499) and on African Wildlife mAP50-95 (0.726 against
+0.713). LADA+ only takes candidates within 2.5 strides of the object's center (EPCP, as in the paper): 80 px for a
+large object on the stride 32 level of the 3-level model, 40 px on a single stride 16 level. Next: r=5.
 
 ## Objects sharing a grid cell
 
@@ -90,4 +100,5 @@ Uneven bins keep the head's size and pretrained weights and widen the range:
 IoU 0.5: 3 levels, TAL 0.494; stride 16, TAL 0.273. A point predicts one box, and the 3-level model puts such pairs,
 which usually differ in size, on different levels. `yolo11-p4x3.yaml` keeps the single stride 16 feature map but has
 three detection branches on it (2.48 GFLOPs); the assigner option `level_sizes` routes each object to one branch by its
-longer side.
+longer side. With branches for < 32, 32-96 and >= 96 px it does not help: 0.608 / 0.384, shared-cell recall 0.410
+(one branch, bins -0.5 .. 14.5: 0.405). Collisions are not what limits the single level.
