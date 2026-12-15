@@ -1,0 +1,54 @@
+"""Build a COCO-pretrained YOLO11 with a single detection level (P4, stride 16).
+
+Layers 0-19 are copied from the 3-level checkpoint. The detection head gets the weights of the old stride 16 head
+where the shapes match (the box branch fully, the class branch partly).
+
+    python research/single_level/make_model.py --weights yolo11n.pt --out yolo11n-p4.pt
+"""
+import argparse
+import datetime
+from pathlib import Path
+
+import torch
+import yaml
+from ultralytics import YOLO, __version__
+from ultralytics.nn.tasks import DetectionModel
+
+HERE = Path(__file__).parent
+
+
+def build(weights, out, cfg=HERE / "yolo11-p4.yaml"):
+    old = YOLO(weights).model.float()
+    d = yaml.safe_load(Path(cfg).read_text())
+    d["scale"], d["nc"] = old.yaml.get("scale", "n"), old.yaml["nc"]  # same size and classes as the old model
+    new = DetectionModel(d, verbose=False)
+    head = len(old.model) - 1  # index of the old Detect layer
+    level = 1  # the old head's stride 16 branch
+    src, dst = old.state_dict(), new.state_dict()
+    copied = {}
+    for k, v in src.items():
+        i = int(k.split(".")[1])
+        if i <= 19:
+            nk = k
+        else:
+            nk = None
+            for branch in ("cv2", "cv3"):
+                if k.startswith(f"model.{head}.{branch}.{level}."):
+                    nk = k.replace(f"model.{head}.{branch}.{level}.", f"model.20.{branch}.0.")
+            if k.startswith(f"model.{head}.dfl."):
+                nk = k.replace(f"model.{head}.", "model.20.")
+        if nk in dst and dst[nk].shape == v.shape:
+            copied[nk] = v
+    new.load_state_dict(copied, strict=False)
+    new.names = old.names
+    torch.save({"model": new.half(), "train_args": {}, "date": datetime.datetime.now().isoformat(),
+                "version": __version__}, out)
+    print(f"{out}: copied {len(copied)} of {len(dst)} tensors from {weights}")
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("--weights", default="yolo11n.pt")
+    p.add_argument("--out", default="yolo11n-p4.pt")
+    a = p.parse_args()
+    build(a.weights, a.out)
