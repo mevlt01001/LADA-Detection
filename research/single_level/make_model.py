@@ -1,6 +1,6 @@
 """Build a COCO-pretrained YOLO11 with a single detection level (P4, stride 16).
 
-Layers 0-19 are copied from the 3-level checkpoint. The detection head gets the weights of the old stride 16 head
+Neck layers that the new model has (same index and shape) are copied from the 3-level checkpoint. The detection head gets the weights of the old stride 16 head
 where the shapes match (the box branch fully, the class branch partly). `--dfl-offset` shifts the DFL bins down by
 that many strides, so an anchor point up to that far outside a box can regress it; `--dfl-bins` sets any increasing
 bins, in strides (see `dfl_bins` in modules/ultralytics_trainer.py; the trainers there follow the bins).
@@ -28,23 +28,23 @@ def build(weights, out, cfg=HERE / "yolo11-p4.yaml", dfl_offset=0.0, dfl_bins=No
     d = yaml.safe_load(Path(cfg).read_text())
     d["scale"], d["nc"] = old.yaml.get("scale", "n"), old.yaml["nc"]  # same size and classes as the old model
     new = DetectionModel(d, verbose=False)
-    head = len(old.model) - 1  # index of the old Detect layer
+    head, new_head = len(old.model) - 1, len(new.model) - 1  # indices of the old and new Detect layers
     level = 1  # the old head's stride 16 branch
     branches = len(new.model[-1].cv2)
     src, dst = old.state_dict(), new.state_dict()
     copied = {}
     for k, v in src.items():
         i = int(k.split(".")[1])
-        if i <= 19:
-            nk = k
+        if i < head:
+            nk = k  # same layer of the neck, copied where the new model has it with the same shape
         else:
             nk = None
             for branch in ("cv2", "cv3"):
                 if k.startswith(f"model.{head}.{branch}.{level}."):
-                    nk = [k.replace(f"model.{head}.{branch}.{level}.", f"model.20.{branch}.{j}.")
+                    nk = [k.replace(f"model.{head}.{branch}.{level}.", f"model.{new_head}.{branch}.{j}.")
                           for j in range(branches)]
             if k.startswith(f"model.{head}.dfl."):
-                nk = k.replace(f"model.{head}.", "model.20.")
+                nk = k.replace(f"model.{head}.", f"model.{new_head}.")
         for key in nk if isinstance(nk, list) else [nk]:
             if key in dst and dst[key].shape == v.shape:
                 copied[key] = v
