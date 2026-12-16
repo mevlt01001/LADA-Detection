@@ -208,19 +208,25 @@ class LADADetectionTrainer(DetectionTrainer):
 
     The assigner is set by class attributes: `assigner` ("lada+", "lada" or an assigner class),
     `assigner_kwargs` (its arguments), `cls_loss` ("bce", "vfl" or "qfl"), `box_floor` and `prior_epochs`.
-    Subclass to change them:
+    A model with a single output level (`modules.single_level`) trained with LADA+ and no `assigner_kwargs` gets
+    `SINGLE_LEVEL_KWARGS`. Subclass to change them:
 
         class MyTrainer(LADADetectionTrainer):
             assigner_kwargs = {"c3k": 30}
     """
     assigner = "lada+"
     assigner_kwargs = {}
+    SINGLE_LEVEL_KWARGS = {"min_size": 40.0}  # small boxes count as 40 px when picking their candidate points
     cls_loss = "bce"
     box_floor = 0.0
     prior_epochs = 0  # > 0: blend the prior IoU into the assigner's IoUs, fading out over this many epochs
 
     def _options(self):
-        return dict(cls_loss=self.cls_loss, box_floor=self.box_floor, **self.assigner_kwargs)
+        kwargs = self.assigner_kwargs
+        single = len(de_parallel(self.model).stride) == 1
+        if not kwargs and single and _assigner_cls(self.assigner) is LADAPlusAssigner:
+            kwargs = self.SINGLE_LEVEL_KWARGS
+        return dict(cls_loss=self.cls_loss, box_floor=self.box_floor, **kwargs)
 
     def _prior_weight(self):
         if self.prior_epochs <= 0:

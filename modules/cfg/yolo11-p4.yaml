@@ -1,6 +1,5 @@
-# YOLO11 with a single detection level, P4 (stride 16), whose features also get the P3 map (stride 8) folded into
-# stride 16 by space-to-depth (Focus), so the head sees the stride 8 detail without predicting at stride 8.
-# Layers 0-19 are the same as in yolo11.yaml.
+# YOLO11 with a single detection level: P4, stride 16. Layers 0-19 are the same as in yolo11.yaml, so COCO weights
+# transfer one to one; the P5 output branch (layers 20-22) is removed. Built by modules/single_level.py.
 nc: 80
 scales:
   n: [0.50, 0.25, 1024]
@@ -32,7 +31,4 @@ head:
   - [-1, 1, Conv, [256, 3, 2]]
   - [[-1, 13], 1, Concat, [1]] # cat head P4
   - [-1, 2, C3k2, [512, False]] # 19 (P4/16)
-  - [16, 1, Focus, [512, 1]] # 20, P3 (stride 8) to stride 16 by space-to-depth, no detail lost before the 1x1 conv
-  - [[-1, 19], 1, Concat, [1]]
-  - [-1, 2, C3k2, [512, False]] # 22 (P4/16 with the P3 detail)
-  - [[22], 1, Detect, [nc]] # Detect(P4)
+  - [[19], 1, Detect, [nc]] # Detect(P4)

@@ -467,3 +467,44 @@ def test_repeated_stride_levels():
     anc = anc * 16
     bounds, stride_a = LADAPlusAssigner([16, 16], nc=2)._levels(anc)
     assert bounds == [(0, 16, 16.0), (16, 32, 16.0)] and stride_a.shape == (32,)
+
+
+@pytest.mark.parametrize("fuse_p5", [False, True])
+def test_single_level_model(tmp_path, fuse_p5):
+    from ultralytics import YOLO
+    from ultralytics.cfg import get_cfg
+
+    from modules.single_level import single_level_model
+    from modules.ultralytics_trainer import BinnedBboxLoss, LADADetectionTrainer, apply_assigner
+
+    source = YOLO("yolo11n.yaml")
+    model = single_level_model(source, out=tmp_path / "p4.pt", fuse_p5=fuse_p5, verbose=False).model.float()
+    assert model.stride.tolist() == [16.0]
+    assert model.model[-1].dfl.conv.weight.flatten()[[0, -1]].tolist() == [-1.0, 14.0]
+    a, b = source.model.state_dict(), model.state_dict()  # the checkpoint is saved in half precision
+    assert torch.equal(a["model.19.cv1.conv.weight"].half().float(), b["model.19.cv1.conv.weight"])  # P4 kept
+    head, new_head = len(source.model.model) - 1, len(model.model) - 1
+    assert torch.equal(a[f"model.{head}.cv2.1.2.weight"].half().float(), b[f"model.{new_head}.cv2.0.2.weight"])
+
+    model.eval()
+    assert model(torch.zeros(1, 3, 416, 416))[0].shape == (1, 84, 26 * 26)  # one 26 x 26 grid
+    model.train()
+    model.args = get_cfg()
+    trainer = LADADetectionTrainer.__new__(LADADetectionTrainer)
+    trainer.model = model
+    assert trainer._options()["min_size"] == 40.0  # the single-level default
+    criterion = apply_assigner(model, verbose=False, **trainer._options())
+    assert isinstance(criterion.bbox_loss, BinnedBboxLoss) and criterion.assigner.min_size == 40.0
+    batch = {"img": torch.rand(1, 3, 320, 320), "batch_idx": torch.zeros(2), "cls": torch.tensor([[0.0], [1.0]]),
+             "bboxes": torch.tensor([[0.3, 0.3, 0.05, 0.05], [0.6, 0.6, 0.5, 0.4]])}
+    loss, _ = model.loss(batch)
+    loss.sum().backward()
+
+
+def test_single_level_model_needs_yolo11(tmp_path):
+    from ultralytics import YOLO
+
+    from modules.single_level import single_level_model
+
+    with pytest.raises(ValueError):
+        single_level_model(YOLO("yolov8n.yaml"), out=tmp_path / "x.pt", verbose=False)
