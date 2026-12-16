@@ -67,7 +67,7 @@ the 3-grid model at 352 px costs as much as the single grid at 416 px.
 | 3 grids, TAL | 384 px | 2.39 | 0.941 / 0.768 | 2 | 29.8 ms | 17.5 ms |
 | 3 grids, TAL | 416 px | 2.80 | 0.944 / 0.771 | 4 | 35.2 ms | 20.1 ms |
 
-\* The same network trained on Construction-PPE (11 classes instead of 4).
+\* The same network trained on Construction-PPE (12 classes instead of 4).
 
 - **mAP50 against 4-thread time, the single grid is ahead:** the same mAP50 as the 3-grid model at 352 px in 14 %
   less time (PPE), and 0.9 points more than the 3-grid model at 384 px in 11 % less time (PPE).

@@ -24,6 +24,7 @@ from ultralytics.data.utils import IMG_FORMATS, img2label_paths
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from modules.assigner import LADAAssigner, LADAPlusAssigner  # noqa: E402
+from modules.ultralytics_trainer import LADADetectionTrainer, match_dfl  # noqa: E402
 from modules.visualize import letterbox, read_labels  # noqa: E402
 
 SMALL = 16  # px, longest side on the letterboxed image
@@ -36,9 +37,11 @@ def load(weights, imgsz):
     for m in model.modules():  # raw head outputs, but running BN statistics
         if isinstance(m, torch.nn.modules.batchnorm._BatchNorm):
             m.eval()
-    model.criterion = criterion = model.init_criterion()
+    model.criterion = criterion = match_dfl(model.init_criterion(), model)  # decode boxes with the model's bins
     stride, nc = criterion.stride.tolist(), criterion.nc
-    assigners = {"TAL": criterion.assigner, "LADA": LADAAssigner(stride, nc), "LADA+": LADAPlusAssigner(stride, nc)}
+    plus = LADADetectionTrainer.SINGLE_LEVEL_KWARGS if len(stride) == 1 else {}  # as the trainer would
+    assigners = {"TAL": criterion.assigner, "LADA": LADAAssigner(stride, nc),
+                 "LADA+": LADAPlusAssigner(stride, nc, **plus)}
     return model, assigners
 
 
