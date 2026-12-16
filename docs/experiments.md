@@ -1,15 +1,14 @@
 # Experiments
 
-Details behind the results in the [README](../README.md): setup, per-seed results, ablation, cost, every option tried,
-and the commands to reproduce them. The raw result of every run is in [`results/`](../results).
+Details behind the LADA+ results in the [README](../README.md): setup, per-seed results, cost, the `reg_weight`
+option, and the commands to reproduce them. The single-grid models are covered in [single-level.md](single-level.md). The raw result of every run is in [`results/`](../results).
 
 - [Setup](#setup)
 - [Construction-PPE](#construction-ppe)
 - [African Wildlife](#african-wildlife)
 - [Objects left without a positive](#objects-left-without-a-positive)
-- [Ablation](#ablation)
 - [Cost](#cost)
-- [Options tried](#options-tried)
+- [Option `reg_weight`](#option-reg_weight)
 - [Limitations](#limitations)
 - [Reproducing](#reproducing)
 
@@ -37,7 +36,6 @@ under 16 px there.
 | Model | Assigner | Seeds | mAP50 | mAP50-95 | Precision | Recall |
 |---|---|---|---|---|---|---|
 | YOLO11n | TAL (Ultralytics default) | 3 | 0.669 ± 0.002 | **0.456** ± 0.001 | **0.850** | 0.613 |
-| YOLO11n | LADA (paper) | 1 | 0.658 | 0.431 | 0.818 | 0.601 |
 | YOLO11n | **LADA+** | 3 | **0.680** ± 0.003 | **0.456** ± 0.000 | 0.826 | **0.626** |
 | YOLOv8n | TAL (Ultralytics default) | 2 | 0.671 ± 0.004 | 0.454 ± 0.004 | **0.828** | 0.615 |
 | YOLOv8n | **LADA+** | 2 | **0.683** ± 0.002 | **0.455** ± 0.003 | 0.823 | **0.632** |
@@ -53,10 +51,10 @@ Paired by seed, LADA+ minus TAL in percentage points:
 - **mAP50-95:** within ±0.2 points of TAL.
 - **Precision and recall:** measured at a single confidence threshold; they vary a lot between seeds.
 
-<img src="../assets/results.png" width="760" alt="Validation mAP50 and mAP50-95 per epoch for TAL, LADA (paper) and LADA+, YOLO11n on Construction-PPE">
+<img src="../assets/results.png" width="760" alt="Validation mAP50 and mAP50-95 per epoch for TAL and LADA+, YOLO11n on Construction-PPE">
 
 *Validation mAP after every epoch. LADA+'s mean mAP50 is at or above TAL's in every epoch; in mAP50-95 the two stay
-within 0.6 points of each other. LADA (paper) is below both in all but one epoch.*
+within 0.6 points of each other.*
 
 ## African Wildlife
 
@@ -80,48 +78,20 @@ YOLO11n:
 
 An object without a positive is trained as background. An object whose positives all have a class target of zero gets
 no box loss either, because Ultralytics weights the box loss by the class target. The table counts both on the 200
-Construction-PPE validation images. All three assigners are applied to the predictions of the same YOLO11n at the end
-of its training (TAL, seed 0); counts during training were not measured.
+Construction-PPE validation images. Both assigners are applied to the predictions of the same YOLO11n at the end of
+its training (TAL, seed 0); counts during training were not measured.
 
 | Assigner | Objects with no positive | of which small (< 16 px) | Objects with zero loss weight | Positives per object |
 |---|---|---|---|---|
 | TAL | 207 (7.0%) | 201 of 913 | 224 (7.6%) | 6.69 |
-| LADA (paper) | 425 (14.4%) | 410 of 913 | 425 (14.4%) | 4.10 |
 | **LADA+** | **1 (0.03%)** | **1 of 913** | **136 (4.6%)** | 6.06 |
 
-<img src="../assets/assignment_comparison.jpg" width="560" alt="Positives of TAL, LADA and LADA+ on one image">
-
-*Positive anchor points of each assigner on one validation image, colored by object. Red crossed boxes are objects
-without a positive: 13 of 37 for TAL, 25 for LADA, 0 for LADA+. Image: Ultralytics Construction-PPE dataset
-(CC BY 4.0), cropped and annotated.*
-
-The per-object guarantee does not help on its own. Added to TAL, it rescued only 2 of the 207 objects TAL loses: TAL
-gives an anchor point whose predicted box does not overlap the object an alignment value of zero, so such an object
-has no candidate to keep. In LADA+ it works because CLA ranks candidates even before their boxes overlap the object.
+The animation at the top of the [README](../README.md) shows both on one image.
 
 <img src="../assets/lada_plus_stages.jpg" width="760" alt="LADA+ selection stages, one row per grid level">
 
-*LADA+ selection stages on one validation image, one row per grid level. Each color is one labeled object; the dots
-are its candidate anchor points at each stage.*
-
-## Ablation
-
-Each LADA+ change switched off in turn (YOLO11n on Construction-PPE, seed 0, one run each):
-
-| Variant | mAP50 | mAP50-95 |
-|---|---|---|
-| LADA+ | 0.679 | 0.456 |
-| without the TAL class target (IoU target instead) | 0.660 | 0.438 |
-| without the per-object guarantee | 0.669 | 0.452 |
-| without the 24 px enlargement | 0.679 | 0.453 |
-| LADA (paper) | 0.658 | 0.431 |
-| TAL | 0.667 | 0.458 |
-
-- **Class target:** the largest single effect, 1.9 points of mAP50 and 1.8 of mAP50-95.
-- **Per-object guarantee:** carries the mAP50 gain over TAL.
-- **24 px enlargement:** no measurable effect here, because the guarantee already covers small objects.
-
-Single runs: differences below about 0.3 points are within noise.
+*The steps of LADA+ on one validation image, one row per grid level: the candidates, the 9 cheapest per level, the 20
+cheapest, and the positives (before every point is given to one object). Each color is one labeled object.*
 
 ## Cost
 
@@ -130,59 +100,38 @@ Single runs: differences below about 0.3 points are within noise.
   backward pass.
 - **Inference:** unchanged; the assigner is only used in training.
 
-## Options tried
+## Option `reg_weight`
 
-Each option was first trained once with YOLO11n on Construction-PPE (seed 0) and compared with LADA+ (0.679 / 0.456):
+`reg_weight=3` doubles the weight of the box (GIoU) term in the cost that ranks the candidates (default 1.5):
 
-| Option | Idea | mAP50 | mAP50-95 |
+| Setting | TAL | LADA+ | LADA+ `reg_weight=3` |
 |---|---|---|---|
-| `select="dynamic_k"` | positives per object = sum of its 10 best IoUs ([OTA](https://arxiv.org/abs/2103.14259), [YOLOX](https://arxiv.org/abs/2107.08430)) | **0.684** | **0.459** |
-| `select="dynamic_k", dk_min=3` | the same, with at least 3 positives | 0.678 | 0.457 |
-| `box_floor=0.1` | box loss weight of a positive at least 0.1 ([DDOD](https://arxiv.org/abs/2107.02963)) | 0.683 | 0.456 |
-| `dynamic_k` and `box_floor=0.1` | both | 0.675 | 0.455 |
-| `reg_weight=3` | GIoU term of CLA weighted 3 instead of 1.5 | 0.678 | 0.453 |
-| `cls_cost="soft"` | soft class cost in CLA ([RTMDet](https://arxiv.org/abs/2212.07784)) | 0.677 | 0.450 |
-| `c2k=13, c3k=30` | more candidates per level and overall | 0.673 | 0.450 |
-| `prior_epochs=5` | IoU prior for the first 5 epochs, fading out (as in TOOD and [PP-YOLOE](https://arxiv.org/abs/2203.16250)) | 0.679 | 0.448 |
-| `cls_loss="vfl"` | varifocal class loss ([VFNet](https://arxiv.org/abs/2008.13367)) | 0.527 | 0.353 |
-| `cls_loss="qfl"` | quality focal class loss ([GFL](https://arxiv.org/abs/2006.04388)) | stopped at epoch 18 (0.367 mAP50-95 vs 0.429) | |
-
-`dynamic_k` (best in this screen) and `reg_weight=3` (tried for the African Wildlife gap) were trained with more seeds:
-
-| Setting | TAL | LADA+ | `dynamic_k` | `reg_weight=3` |
-|---|---|---|---|---|
-| Construction-PPE, YOLO11n, 3 seeds | 0.669 / 0.456 | 0.680 / 0.456 | **0.681** / **0.459** | **0.681** / 0.457 |
-| Construction-PPE, YOLOv8n, 2 seeds | 0.671 / 0.454 | **0.683** / 0.455 | 0.681 / **0.456** | 0.678 / 0.452 |
-| African Wildlife, YOLO11n, 4 seeds | **0.944** / **0.771** | 0.934 / 0.765 | 0.935 / 0.762 | 0.942 / **0.771** |
+| Construction-PPE, YOLO11n, 3 seeds | 0.669 / 0.456 | 0.680 / 0.456 | **0.681** / **0.457** |
+| Construction-PPE, YOLOv8n, 2 seeds | 0.671 / 0.454 | **0.683** / **0.455** | 0.678 / 0.452 |
+| African Wildlife, YOLO11n, 4 seeds | **0.944** / **0.771** | 0.934 / 0.765 | 0.942 / **0.771** |
 
 *mAP50 / mAP50-95, mean over seeds.*
 
-- **`dynamic_k`:** on Construction-PPE its mAP50-95 is above both TAL and LADA+ in all 5 paired runs, but by only 0.05
-  to 0.55 points. On African Wildlife it is below TAL in 3 of 4 seeds and never above LADA+.
-- **`reg_weight=3`:** level with TAL on African Wildlife. On Construction-PPE its mAP50 stays above TAL's in all 5 runs;
-  against default LADA+ it is about equal with YOLO11n and slightly lower with YOLOv8n (0.5 points of mAP50 and 0.3 of
-  mAP50-95, in both seeds).
-- **VFL and QFL:** they scale the class loss down a lot, while the Ultralytics loss gains are tuned for BCE; they would
-  need their own loss gain.
-- **`box_floor=0.1`:** raises recall and lowers precision by about 4 points each, with no net change in mAP.
+- **African Wildlife:** level with TAL.
+- **Construction-PPE:** its mAP50 stays above TAL's in all 5 runs; against default LADA+ it is about equal with
+  YOLO11n and slightly lower with YOLOv8n (0.5 points of mAP50 and 0.3 of mAP50-95, in both seeds).
 
-None of them is on by default.
+It is therefore an option for datasets of large objects, not the default.
 
 ## Limitations
 
 - **Scale:** two datasets, nano models, 30 epochs at 416 px on CPU.
-- **Seeds:** 2 to 4 per setting; the ablation, the LADA (paper) row and the option screen have one run each.
-- **Scripts:** the Construction-PPE baselines (TAL, LADA, LADA+ seeds 1 and 2, YOLOv8n) and the ablation were run with
-  an earlier experiment script that calls the same trainers with the same settings. All other runs used
-  `benchmark.py`, which reproduced the earlier LADA+ seed 0 result exactly (0.6794 / 0.4560). Each row of
-  `results/` names its script.
+- **Seeds:** 2 to 4 per setting.
+- **Scripts:** the Construction-PPE runs of TAL, of LADA+ seeds 1 and 2 and of YOLOv8n were made with an earlier
+  experiment script that calls the same trainers with the same settings. All other runs used `benchmark.py`, which
+  reproduced the earlier LADA+ seed 0 result exactly (0.6794 / 0.4560). Each row of `results/` names its script.
 
 ## Reproducing
 
 ```bash
 # Construction-PPE (Ultralytics downloads the dataset on first use)
 python benchmark.py --data construction-ppe.yaml --model yolo11n.pt --epochs 30 --imgsz 416 \
-    --seeds 0 1 2 --assigners tal lada lada+ --devices cpu
+    --seeds 0 1 2 --assigners tal lada+ --devices cpu
 python benchmark.py --summary   # mean ± std and per-seed differences
 
 # African Wildlife
@@ -196,13 +145,10 @@ python benchmark.py --data african-wildlife.yaml --model yolo11n.pt --epochs 30 
 # the tables above, from the raw results in this repository
 python benchmark.py --summary --project results/construction-ppe-yolo11n
 
-# objects without positives, and the comparison figure
+# objects without positives, a side-by-side figure, and the steps of LADA+ on one image
 python tools/assigner_report.py --weights runs/benchmark/yolo11n_tal_s0/weights/best.pt \
-    --images path/to/construction-ppe/images/val --imgsz 416 --figure assignment.png
-
-# selection stages for one image
-python -m modules.visualize --weights runs/benchmark/yolo11n_tal_s0/weights/best.pt --imgsz 416 \
-    --image path/to/construction-ppe/images/val/ultralytics-ppe-nov2026-100.jpg --out stages.png
+    --images path/to/construction-ppe/images/val --imgsz 416 --figure assignment.png \
+    --stages stages.png --image path/to/construction-ppe/images/val/ultralytics-ppe-nov2026-100.jpg
 ```
 
 The reported runs used `--batch 16 --workers 3 --extra '{"cache": "ram", "plots": false}'`. On GPUs,

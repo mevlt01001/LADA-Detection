@@ -21,8 +21,6 @@ of the trained single-grid model. Photo: Ultralytics Construction-PPE dataset (C
 
 - **No change at inference.** Training is the only thing that changes. `best.pt` predicts and exports (ONNX,
   TensorRT, ...) with Ultralytics alone.
-- **Based on a published method:** LADA ([Han et al., Sensors 2023](https://doi.org/10.3390/s23146306)), adapted
-  to YOLO.
 
 ## Quick start
 
@@ -95,8 +93,8 @@ LADA+ finds more of the small objects; it does not draw tighter boxes (mAP50-95 
 The single grid gives the same or a higher mAP50 in less time, but places boxes less precisely (mAP50-95 1 to 2
 points lower). It needs LADA+: trained with TAL it loses 9 points of mAP50. On one CPU thread it is no faster.
 
-These are small-scale results: two datasets, nano models, short CPU training. Details, per-seed results and every
-option tried: [docs/experiments.md](docs/experiments.md) (LADA+) and [docs/single-level.md](docs/single-level.md)
+These are small-scale results: two datasets, nano models, short CPU training. Details and per-seed results:
+[docs/experiments.md](docs/experiments.md) (LADA+) and [docs/single-level.md](docs/single-level.md)
 (single grid). The raw result of every run is in [`results/`](results).
 
 ## Which one should I use?
@@ -121,10 +119,10 @@ Ultralytics uses TAL ([TOOD, Feng et al., 2021](https://arxiv.org/abs/2108.07755
 inside its box whose current predictions match it best. On Construction-PPE, TAL leaves 7% of the objects without a
 positive, most of them small.
 
-**LADA+.** LADA ([Han et al., 2023](https://doi.org/10.3390/s23146306)) ranks candidate points by the loss of their
-current prediction. LADA+ keeps that and adapts it to YOLO: every object keeps at least one positive (1 of 2961 is
-left without one), an object inside another one, like a helmet on a person, keeps its own points, small boxes get a
-wider candidate region, and the class target is taken from TAL.
+**LADA+.** For every object, LADA+ ranks the candidate points by the loss of their current prediction (the cost of
+LADA, [Han et al., 2023](https://doi.org/10.3390/s23146306)) and keeps the cheapest. Every object keeps at least one
+positive (1 of 2961 is left without one), an object inside another one, like a helmet on a person, keeps its own
+points, and small boxes get a wider candidate region. The class target is taken from TAL.
 
 **Single grid.** With only the 16-pixel grid, 27% of the Construction-PPE objects have no grid point inside.
 `single_level_model` lets a point up to one grid step outside a box still predict it (signed box distances, stored in
@@ -148,13 +146,12 @@ model.train(data="dataset.yaml", trainer=MyTrainer)
 |---|---|---|
 | `reg_weight=3` | doubles the weight of the box loss in the cost | level with TAL on large objects, still above TAL in mAP50 on small ones |
 | `r=5` | candidates within 5 instead of 2.5 grid steps of the object's center | single grid, large objects: +0.3 mAP50 / +0.8 mAP50-95; small objects: -0.9 / -0.8 |
-| `select="dynamic_k"` | number of positives per object from its IoUs ([OTA](https://arxiv.org/abs/2103.14259)) | +0.1 to +0.3 mAP50-95 on Construction-PPE, no gain on African Wildlife |
 | `min_size=40` | small boxes count as 40 px when choosing candidates | the default for single-grid models when no option is set |
 
 `single_level_model(weights, fuse_p5=False, dfl_offset=1.0)`: `fuse_p5=True` feeds the 32-pixel features into the
 grid (+16% compute, tighter boxes on large objects); `dfl_offset` is how far outside a box, in grid steps, a point may
-still predict it. `LADAPaperDetectionTrainer` trains with LADA as in the paper; `TALDetectionTrainer` with TAL. The
-other options tried are listed in [docs/experiments.md](docs/experiments.md#options-tried).
+still predict it. `TALDetectionTrainer` trains with TAL; use it, not the plain Ultralytics trainer, for a single-grid
+model.
 
 **Supported models.** LADA+: detection models that use Ultralytics' `v8DetectionLoss`. Trained and tested: YOLOv8 and
 YOLO11; same loss, not tested: YOLOv3u, YOLOv5u, YOLOv6, YOLOv9 and YOLO12. Not supported: YOLOv10 and YOLO26
@@ -163,9 +160,9 @@ YOLO11; same loss, not tested: YOLOv3u, YOLOv5u, YOLOv6, YOLOv9 and YOLO12. Not 
 ## Reproducing
 
 ```bash
-# LADA+: TAL, LADA and LADA+ on Construction-PPE, three seeds, then a summary
+# TAL and LADA+ on Construction-PPE, three seeds, then a summary
 python benchmark.py --data construction-ppe.yaml --model yolo11n.pt --epochs 30 --imgsz 416 \
-    --seeds 0 1 2 --assigners tal lada lada+ --devices cpu
+    --seeds 0 1 2 --assigners tal lada+ --devices cpu
 python benchmark.py --summary
 
 # summaries of the raw results in this repository
@@ -182,11 +179,11 @@ The single-grid commands are in [docs/single-level.md](docs/single-level.md#repr
 **Repository layout**
 
 ```
-modules/assigner.py             LADAAssigner (paper) and LADAPlusAssigner (LADA+)
-modules/ultralytics_trainer.py  LADADetectionTrainer, LADAPaperDetectionTrainer, TALDetectionTrainer
+modules/assigner.py             LADAPlusAssigner (LADA+)
+modules/ultralytics_trainer.py  LADADetectionTrainer, TALDetectionTrainer
 modules/single_level.py         single_level_model: YOLO11 with one 16-pixel grid
 modules/cfg/                    the single-grid model configurations
-tools/                          assignment report, mAP by object size, latency, recall by grid points
+tools/                          assignment report and figures, mAP by object size, latency, recall by grid points
 benchmark.py                    training benchmark
 results/                        raw results of every reported run
 docs/                           detailed results and commands
@@ -194,7 +191,7 @@ docs/                           detailed results and commands
 
 ## Citation
 
-LADA+ is based on the LADA paper. If you use this repository, please cite it:
+The cost and the candidate selection of LADA+ come from LADA. If you use this repository, please cite it:
 
 ```bibtex
 @article{han2023lada,

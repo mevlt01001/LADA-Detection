@@ -11,7 +11,6 @@ precisely (mAP50-95).
 - [Results](#results)
 - [When to use it](#when-to-use-it)
 - [How it works](#how-it-works)
-- [What did not help](#what-did-not-help)
 - [Reproducing](#reproducing)
 
 ## Use
@@ -158,22 +157,6 @@ the large-object dataset:
   PPE -0.9 / -0.8).
 - `fuse_p5=True`: the 32-pixel features of the network are upsampled and merged into the 16-pixel grid. With
   signed distances and `r=5`, Wildlife +0.1 / +3.0 over the plain single grid with `r=5`; on PPE -1.1 / 0.0.
-
-## What did not help
-
-All on the 16-pixel grid, Construction-PPE, seed 0, mAP50 / mAP50-95, against 0.634 / 0.401:
-
-- **Wider distance range** with uneven bins up to 18 strides (`-0.5, 0, 0.5, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 14, 16,
-  18`): 0.609 / 0.378. The range does not limit large objects.
-- **Three heads on the same 16-pixel features**, each for one object size (< 32, 32-96, >= 96 px), for objects that
-  share a grid cell: 0.608 / 0.384. 28 % of the objects share their cell with another one, but separating them does
-  not help.
-- **The 8-pixel features folded into the 16-pixel grid** (space-to-depth): 0.619 / 0.389.
-- **Higher box loss gain** (`box=10` instead of 7.5): 0.625 / 0.395.
-- **Larger input, same model:** 448 px 0.638 / 0.407, 480 px 0.661 / 0.423 (more compute; see the table above).
-
-The configurations of the first three are not kept in the repository; their raw results are in
-[`results/single-level-construction-ppe`](../results/single-level-construction-ppe).
 
 ## Reproducing
 
