@@ -1,14 +1,17 @@
 """
-Compares the label assignment of TAL (the Ultralytics default), LADA (as in the paper) and LADA+ on a labeled image
-folder, using the predictions of a trained model:
+Compares the label assignment of TAL (the Ultralytics default) and LADA+ on a labeled image folder, using the
+predictions of a trained model:
 
     python tools/assigner_report.py --weights best.pt --images datasets/ppe/images/val --imgsz 416
     python tools/assigner_report.py --weights best.pt --images datasets/ppe/images/val --figure assignment.png
+    python tools/assigner_report.py --weights best.pt --images datasets/ppe/images/val --stages stages.png \
+        --image datasets/ppe/images/val/x.jpg
 
-For each assigner it counts the objects that get no positive anchor (no loss at all) and the objects whose positives
-all have a zero class target (no box loss weight either, as the Ultralytics loss weights boxes by the class target).
-`--figure` draws the positives of the three assigners side by side on the image where LADA and LADA+ differ most
-(or on `--image`). Labels are read from the YOLO txt next to each image (`images/x.jpg` -> `labels/x.txt`).
+For each assigner it counts the objects that get no positive anchor point (no loss at all) and the objects whose
+positives all have a zero class target (no box loss weight either, as the Ultralytics loss weights boxes by the class
+target). `--figure` draws the positives of both side by side on the image where TAL leaves the most objects without
+one (or on `--image`). `--stages` draws the steps of LADA+ on `--image` (or the first image), one row per grid level.
+Labels are read from the YOLO txt next to each image (`images/x.jpg` -> `labels/x.txt`).
 """
 import argparse
 import sys
@@ -23,10 +26,34 @@ from ultralytics.cfg import get_cfg
 from ultralytics.data.utils import IMG_FORMATS, img2label_paths
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from modules.assigner import LADAAssigner, LADAPlusAssigner  # noqa: E402
-from modules.visualize import letterbox, read_labels  # noqa: E402
+from modules.assigner import LADAPlusAssigner  # noqa: E402
+from modules.ultralytics_trainer import LADADetectionTrainer, match_dfl  # noqa: E402
 
 SMALL = 16  # px, longest side on the letterboxed image
+STAGES = ("candidates", "per_level", "overall", "positives")
+TITLES = ("Candidates", "9 cheapest per level", "20 cheapest", "Positives")
+
+
+def letterbox(img, size):
+    h, w = img.shape[:2]
+    s = size / max(h, w)
+    nh, nw = round(h * s), round(w * s)
+    top, left = (size - nh) // 2, (size - nw) // 2
+    out = np.full((size, size, 3), 114, np.uint8)
+    out[top:top + nh, left:left + nw] = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_LINEAR)
+    return out, s, left, top
+
+
+def read_labels(path, w, h, s, left, top, size):
+    """YOLO txt (cls cx cy w h, normalized to the original image) -> cls [N], normalized cxcywh on the letterbox."""
+    rows = np.loadtxt(path, ndmin=2, dtype=np.float32) if Path(path).exists() else np.zeros((0, 5), np.float32)
+    rows = rows[:, :5].reshape(-1, 5)
+    boxes = rows[:, 1:].copy()
+    boxes[:, [0, 2]] *= w * s / size
+    boxes[:, [1, 3]] *= h * s / size
+    boxes[:, 0] += left / size
+    boxes[:, 1] += top / size
+    return torch.from_numpy(rows[:, 0]), torch.from_numpy(boxes)
 
 
 def load(weights, imgsz):
@@ -36,9 +63,10 @@ def load(weights, imgsz):
     for m in model.modules():  # raw head outputs, but running BN statistics
         if isinstance(m, torch.nn.modules.batchnorm._BatchNorm):
             m.eval()
-    model.criterion = criterion = model.init_criterion()
+    model.criterion = criterion = match_dfl(model.init_criterion(), model)  # decode boxes with the model's bins
     stride, nc = criterion.stride.tolist(), criterion.nc
-    assigners = {"TAL": criterion.assigner, "LADA": LADAAssigner(stride, nc), "LADA+": LADAPlusAssigner(stride, nc)}
+    plus = LADADetectionTrainer.SINGLE_LEVEL_KWARGS if len(stride) == 1 else {}  # as the trainer would
+    assigners = {"TAL": criterion.assigner, "LADA+": LADAPlusAssigner(stride, nc, **plus)}
     return model, assigners
 
 
@@ -95,8 +123,8 @@ def report(model, assigners, images, imgsz):
             s["positives"] += int(count.sum())
             s["ms"] += ms
             lost[name] = int((count == 0).sum())
-        if lost["LADA+"] == 0 and lost["LADA"] - lost["LADA+"] > best[0]:
-            best = (lost["LADA"] - lost["LADA+"], image)
+        if lost["LADA+"] == 0 and lost["TAL"] > best[0]:
+            best = (lost["TAL"], image)
 
     print(f"{n_img} images, {n_gt} objects, {n_small} smaller than {SMALL} px (imgsz={imgsz})\n")
     print("| Assigner | Objects with no positive | ... smaller than 16 px | Objects with zero loss weight "
@@ -116,7 +144,7 @@ def figure(model, assigners, image, imgsz, out, width=1400, margin=12):
     x1, y1 = (gt[:, :2].min(0).values - margin).clamp(min=0).int().tolist()
     x2, y2 = (gt[:, 2:].max(0).values + margin).clamp(max=imgsz).int().tolist()
     vertical = (x2 - x1) > 1.5 * (y2 - y1)
-    scale = (width if vertical else width / 3) / (x2 - x1)
+    scale = (width if vertical else width / 2) / (x2 - x1)
     crop = cv2.resize(img[y1:y2, x1:x2], None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
     origin = torch.tensor([x1, y1, x1, y1], dtype=gt.dtype)
     rng = np.random.default_rng(3)
@@ -143,12 +171,61 @@ def figure(model, assigners, image, imgsz, out, width=1400, margin=12):
         panels.append(np.vstack([bar, p]))
     if vertical:
         gap = np.full((8, panels[0].shape[1], 3), 255, np.uint8)
-        grid = np.vstack([panels[0], gap, panels[1], gap, panels[2]])
+        grid = np.vstack([panels[0], gap, panels[1]])
     else:
         gap = np.full((panels[0].shape[0], 8, 3), 255, np.uint8)
-        grid = np.hstack([panels[0], gap, panels[1], gap, panels[2]])
+        grid = np.hstack([panels[0], gap, panels[1]])
     cv2.imwrite(str(out), grid)
     print(f"\nfigure: {out} ({Path(image).name})")
+
+
+def stages(model, assigners, image, imgsz, out):
+    img, args = assigner_inputs(model, image, imgsz)
+    asg = assigners["LADA+"]
+    st = asg.stages(*args)
+    _, stride_a = asg._levels(args[2].float())
+    cv2.imwrite(str(out), draw_stages(img, args[4][0], args[2], stride_a, {k: st[k][0] for k in STAGES}))
+    print(f"\nstages: {out} ({Path(image).name})")
+
+
+def draw_stages(img, gt, anc, stride_a, stages, cell=480, min_width=280):
+    """LADA+ steps for one image: one row per grid level, one column per step. The letterbox padding is cropped
+    away."""
+    content = (img != 114).any(-1)
+    ys, xs = content.any(1).nonzero()[0], content.any(0).nonzero()[0]
+    y0, y1, x0, x1 = (ys[0], ys[-1] + 1, xs[0], xs[-1] + 1) if len(ys) else (0, img.shape[0], 0, img.shape[1])
+    scale = max(cell / (y1 - y0), min_width / (x1 - x0))
+    base = cv2.resize(img[y0:y1, x0:x1], None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
+    base = (base * 0.6).astype(np.uint8)  # dimmed, so the anchors stand out
+
+    def pt(x, y):
+        return int(round((x - x0) * scale)), int(round((y - y0) * scale))
+
+    def label(text, width, height, scale_=0.6):
+        bar = np.zeros((height, width, 3), np.uint8)
+        cv2.putText(bar, text, (10, height // 2 + 7), cv2.FONT_HERSHEY_SIMPLEX, scale_, (255, 255, 255), 1, cv2.LINE_AA)
+        return bar
+
+    colors = [tuple(int(c) for c in np.random.default_rng(i).integers(64, 256, 3)) for i in range(len(gt))]
+    h, w = base.shape[:2]
+    side, gap = 110, 6
+    vgap = np.full((h + 30, gap, 3), 255, np.uint8)
+    header = [label("", side, 36)]
+    for title in TITLES:
+        header += [np.full((36, gap, 3), 255, np.uint8), label(title, w, 36)]
+    rows = [np.hstack(header)]
+    for st in sorted(set(stride_a.tolist())):
+        row = [label(f"stride {int(st)}", side, h + 30)]
+        for key in STAGES:
+            canvas = base.copy()
+            for g, box in enumerate(gt.tolist()):
+                cv2.rectangle(canvas, pt(*box[:2]), pt(*box[2:]), colors[g], 2)
+            mask = stages[key] & (stride_a == st)
+            for g, a in mask.nonzero().tolist():
+                cv2.circle(canvas, pt(*anc[a].tolist()), max(3, round(st * scale / 6)), colors[g], -1)
+            row += [vgap, np.vstack([canvas, label(f"{int(mask.sum())} points", w, 30, 0.5)])]
+        rows += [np.full((gap, rows[0].shape[1], 3), 255, np.uint8), np.hstack(row)]
+    return np.vstack(rows)
 
 
 def main():
@@ -157,7 +234,9 @@ def main():
     p.add_argument("--images", required=True, help="folder of labeled images, e.g. the validation split")
     p.add_argument("--imgsz", type=int, default=640)
     p.add_argument("--figure", help="also save a side-by-side figure of the positives to this path")
-    p.add_argument("--image", help="image for --figure (default: where LADA and LADA+ differ most)")
+    p.add_argument("--stages", help="also save the LADA+ steps for one image to this path")
+    p.add_argument("--image", help="image for --figure (default: where TAL leaves the most objects without a "
+                                   "positive) and --stages (default: the first image)")
     a = p.parse_args()
 
     torch.set_grad_enabled(False)
@@ -167,6 +246,8 @@ def main():
     if a.figure:
         image = a.image or pick or images[0]
         figure(model, assigners, image, a.imgsz, a.figure)
+    if a.stages:
+        stages(model, assigners, a.image or images[0], a.imgsz, a.stages)
 
 
 if __name__ == "__main__":

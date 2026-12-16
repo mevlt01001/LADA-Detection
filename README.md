@@ -1,21 +1,26 @@
-# LADA-Detection: LADA+ label assignment for Ultralytics YOLO
+# LADA-Detection
 
-LADA+ is a label assigner for [Ultralytics](https://github.com/ultralytics/ultralytics) YOLO detection models, based
-on the **Lightweight Anchor Dynamic Assignment (LADA)** algorithm of
-[Han et al., Sensors 2023](https://doi.org/10.3390/s23146306). It replaces Ultralytics' default Task-Aligned Assigner
-(TAL) during training, and you enable it by passing one trainer class to `model.train`. The trained weights are plain
-Ultralytics checkpoints: prediction and export do not need this repository.
+Better training for [Ultralytics YOLO](https://github.com/ultralytics/ultralytics) detectors: **find more small
+objects**, or **run a lighter model with one output grid instead of three**. You add one argument to
+`model.train` (and one call for the single-grid model); the trained weights stay plain Ultralytics checkpoints.
 
-**When to use it:** on datasets with many small objects, LADA+ finds more objects than TAL (about 1 point higher
-mAP50). On datasets of large objects it is about 1 point below TAL; there, use the option `reg_weight=3` or keep TAL.
+<p align="center">
+  <img src="assets/how_it_works.gif" width="640" alt="Animation: YOLO's grids of points, the points each object is given in training by the usual rule (TAL) and by LADA+, the same on a single grid, and the detections of the trained single-grid model">
+</p>
 
-- [Quick start](#quick-start)
-- [Results](#results)
-- [How it works](#how-it-works)
-- [Options](#options)
-- [Reproducing](#reproducing)
-- [Citation](#citation)
-- [License](#license)
+<sub>Real data, not a mock-up: TAL and LADA+ applied to the predictions of trained YOLO11n models on a
+Construction-PPE validation photo (code: [`tools/assigner_report.py`](tools/assigner_report.py)), then the detections
+of the trained single-grid model. Photo: Ultralytics Construction-PPE dataset (CC BY 4.0).</sub>
+
+## What you get
+
+| | What it does | Measured result |
+|---|---|---|
+| **LADA+ training** | gives every labeled object the points it learns from | **+1.1 mAP50** on a dataset of small objects, in 5 of 5 paired runs; same training time |
+| **Single-grid YOLO11** | predicts on one grid instead of three (27% less compute) | **same mAP50** as a 3-grid model of the same compute, **14% faster** on a 4-core CPU |
+
+- **No change at inference.** Training is the only thing that changes. `best.pt` predicts and exports (ONNX,
+  TensorRT, ...) with Ultralytics alone.
 
 ## Quick start
 
@@ -25,117 +30,110 @@ cd LADA-Detection
 pip install -r requirements.txt
 ```
 
+**Train any YOLO detector with LADA+**
+
 ```python
 from ultralytics import YOLO
 from modules.ultralytics_trainer import LADADetectionTrainer
 
 model = YOLO("yolo11n.pt")
 model.train(data="dataset.yaml", epochs=100, imgsz=640, trainer=LADADetectionTrainer)
+```
 
-# the trained weights are plain Ultralytics checkpoints
+**Train a single-grid YOLO11**
+
+```python
+from modules.single_level import single_level_model
+from modules.ultralytics_trainer import LADADetectionTrainer
+
+model = single_level_model("yolo11n.pt")  # COCO-pretrained, saved as yolo11n-p4.pt
+model.train(data="dataset.yaml", epochs=100, imgsz=640, trainer=LADADetectionTrainer)
+```
+
+**Use the trained model** (no need for this repository)
+
+```python
+from ultralytics import YOLO
+
 model = YOLO("runs/detect/train/weights/best.pt")
 model.predict("image.jpg")
 model.export(format="onnx")
 ```
 
-- Run it from the repository root, so that `modules` can be imported.
-- Any dataset in the Ultralytics format works.
-- Needs Ultralytics 8.4 or newer. Tested with Python 3.13, PyTorch 2.15 and Ultralytics 8.4.231; a short training
-  run was also checked with 8.4.0.
-- The training log prints `LADAPlusAssigner enabled (...)` to confirm the assigner.
-
-**Supported models:** detection models that use Ultralytics' `v8DetectionLoss`.
-
-- **Trained and tested:** YOLOv8 and YOLO11.
-- **Same loss, not tested:** YOLOv3u, YOLOv5u, YOLOv6, YOLOv9 and YOLO12.
-- **Not supported:** YOLOv10 and YOLO26 (end-to-end loss), RT-DETR, and segmentation, pose and OBB models.
+Run training from the repository root. Any dataset in the Ultralytics format works. Needs Ultralytics 8.4 or newer.
 
 ## Results
 
-Nano models trained from COCO weights for 30 epochs at 416 × 416 on CPU. The values are validation mAP50 / mAP50-95
-of `best.pt`, as a mean over 2 to 4 training seeds.
+YOLO11n and YOLOv8n from COCO weights, 30 epochs at 416 × 416 on CPU. Validation mAP50 / mAP50-95 of `best.pt`, mean
+over 2 to 4 training runs.
 
-| Dataset | Model | TAL (default) | LADA+ | LADA+ with `reg_weight=3` |
+**LADA+ against the Ultralytics default (TAL)**
+
+| Dataset | Model | TAL | LADA+ |
+|---|---|---|---|
+| [Construction-PPE](https://docs.ultralytics.com/datasets/detect/construction-ppe), many small objects | YOLO11n | 0.669 / 0.456 | **0.680** / 0.456 |
+| Construction-PPE | YOLOv8n | 0.671 / 0.454 | **0.683** / **0.455** |
+| [African Wildlife](https://docs.ultralytics.com/datasets/detect/african-wildlife), large objects | YOLO11n | **0.944** / **0.771** | 0.934 / 0.765 (`reg_weight=3`: 0.942 / **0.771**) |
+
+LADA+ finds more of the small objects; it does not draw tighter boxes (mAP50-95 is the same). On large objects use
+`reg_weight=3` or keep TAL.
+
+**Single grid against three grids** (Construction-PPE, YOLO11n). The fair comparison for a cheaper model is the
+3-grid model made equally cheap, here with a smaller input. Time: ONNX Runtime, batch 1, 4-core CPU, 4 threads.
+
+| Model | Input | Compute | mAP50 / mAP50-95 | Time |
 |---|---|---|---|---|
-| Construction-PPE: mostly small objects | YOLO11n | 0.669 / 0.456 | **0.680** / 0.456 | **0.681** / **0.457** |
-| Construction-PPE | YOLOv8n | 0.671 / 0.454 | **0.683** / **0.455** | 0.678 / 0.452 |
-| African Wildlife: large objects | YOLO11n | **0.944** / **0.771** | 0.934 / 0.765 | 0.942 / **0.771** |
+| 3 grids, TAL | 352 px | 2.0 GFLOPs | 0.630 / **0.413** | 11.2 ms |
+| **1 grid, LADA+** | 416 px | 2.0 GFLOPs | **0.631** / 0.399 | **9.6 ms** |
+| 1 grid, TAL | 416 px | 2.0 GFLOPs | 0.539 / 0.359 | 9.6 ms |
+| 3 grids, TAL | 384 px | 2.4 GFLOPs | 0.652 / **0.439** | 13.8 ms |
+| **1 grid, LADA+** | 480 px | 2.7 GFLOPs | **0.661** / 0.423 | **12.3 ms** |
+| 3 grids, TAL | 416 px | 2.8 GFLOPs | 0.669 / 0.456 | 14.9 ms |
 
-- **[Construction-PPE](https://docs.ultralytics.com/datasets/detect/construction-ppe)** (workers and protective
-  equipment on construction sites): 31% of the objects are smaller than 16 px.\* LADA+ raises mAP50 over TAL in all 5 paired runs,
-  by 0.9 to 1.3 points. mAP50-95 stays the same: LADA+ finds more objects, but does not box them more tightly.
-- **[African Wildlife](https://docs.ultralytics.com/datasets/detect/african-wildlife)**: no object is smaller than
-  16 px, and the median is 184 px.\* Here LADA+ is below TAL. `reg_weight=3` brings it level with TAL.
-- **LADA as in the paper** is below TAL on Construction-PPE: 0.658 / 0.431 with YOLO11n.
-- **Cost:** training takes as long as with TAL, and inference does not change.
+The single grid gives the same or a higher mAP50 in less time, but places boxes less precisely (mAP50-95 1 to 2
+points lower). It needs LADA+: trained with TAL it loses 9 points of mAP50. On one CPU thread it is no faster.
 
-\* Longer side of the box on the 416 × 416 network input: the image is resized so that its longer side is 416 px,
-then padded to a square.
+These are small-scale results: two datasets, nano models, short CPU training. Details and per-seed results:
+[docs/experiments.md](docs/experiments.md) (LADA+) and [docs/single-level.md](docs/single-level.md)
+(single grid). The raw result of every run is in [`results/`](results).
 
-<img src="assets/results.png" width="760" alt="Validation mAP50 and mAP50-95 per epoch for TAL, LADA (paper) and LADA+, YOLO11n on Construction-PPE">
+## Which one should I use?
 
-*Validation mAP after every epoch on Construction-PPE with YOLO11n. Lines are the mean of 3 seeds; bands span the
-lowest to the highest seed.*
-
-These results are small-scale: two datasets, nano models and short CPU training. Longer GPU training, larger models
-and more datasets are still needed. Per-seed results, the ablation, every option tried and all commands are in
-[docs/experiments.md](docs/experiments.md). The raw result of every run is in [`results/`](results).
+- **Many small objects** (people far away, protective equipment, parts): train with **LADA+**.
+- **Mostly large objects:** LADA+ with `reg_weight=3`, or keep TAL.
+- **The answer is "is it there / how many"** (scored at IoU 0.5) **and the model runs on a CPU:** a **single-grid
+  model** with LADA+. For large objects, `single_level_model(..., fuse_p5=True)` with `r=5` (see
+  [Options](#options)).
+- **Boxes must be tight** (mAP50-95): keep three grids.
 
 ## How it works
 
-### Label assignment
-
-YOLO predicts boxes on three grids laid over the input image, with cells of 8, 16 and 32 pixels (the *strides*). The
-center of every cell is an **anchor point**: it predicts one box and one score per class.
+**Grids and points.** YOLO lays three grids of points over the image, one point every 8, 16 and 32 pixels (the
+*strides*). Each point (an *anchor point*) predicts one box and a score per class.
 
 ![YOLO's three detection grids on a 416 × 416 input, with the anchor points inside one helmet](assets/pyramid_grids.jpg)
 
-During training, the **label assigner** decides which anchor points are the **positives** of each labeled object.
-Positives learn to predict that object's class and box; every other anchor point learns "background". An object that
-gets no positive is therefore learned as background. The assigner only runs in training, but it directly affects
-accuracy.
+**Label assignment.** In training, a *label assigner* decides which points learn each labeled object (its
+*positives*). The other points learn "background", so an object without a positive is learned as background.
+Ultralytics uses TAL ([TOOD, Feng et al., 2021](https://arxiv.org/abs/2108.07755)): for each object, the 10 points
+inside its box whose current predictions match it best. On Construction-PPE, TAL leaves 7% of the objects without a
+positive, most of them small.
 
-Ultralytics uses TAL ([TOOD, Feng et al., 2021](https://arxiv.org/abs/2108.07755)). For each object, TAL ranks the
-anchor points inside its box by `score^0.5 × IoU^6` of their current prediction and keeps the best 10.
+**LADA+.** For every object, LADA+ ranks the candidate points by the loss of their current prediction (the cost of
+LADA, [Han et al., 2023](https://doi.org/10.3390/s23146306)) and keeps the cheapest. Every object keeps at least one
+positive (1 of 2961 is left without one), an object inside another one, like a helmet on a person, keeps its own
+points, and small boxes get a wider candidate region. The class target is taken from TAL.
 
-### LADA
+**Single grid.** With only the 16-pixel grid, 27% of the Construction-PPE objects have no grid point inside.
+`single_level_model` lets a point up to one grid step outside a box still predict it (signed box distances, stored in
+the model's weights), and the trainer widens the candidate region of small boxes to 40 px.
 
-LADA ranks candidates by the loss of their current prediction. For each object:
-
-1. **Candidates:** anchor points on the grid levels that fit the object's size, inside a center region of its box.
-2. **Cost (CLA):** for each candidate, `class loss + 1.5 × box (GIoU) loss + a penalty for being off-center`.
-3. **Selection:** the 9 cheapest candidates per grid level, then the 20 cheapest overall.
-4. **Threshold:** candidates cheaper than the mean of those 20 become positives.
-
-On MS COCO, the paper reports 1.66 AP over FCOS, 0.76 over ATSS and 0.24 over PAA with the same model structure.
-
-### LADA+
-
-LADA was built for FCOS-style detectors. LADA+ keeps its cost and selection, and changes four things for YOLO:
-
-- **Every object keeps at least one positive.** When several objects compete for an anchor point, the object with
-  the fewest alternatives gets it first; the remaining points go to the object with the lowest cost. Without this,
-  small objects inside large ones, such as a helmet on a person, lose all their positives.
-- **Overlapping objects share candidates.** LADA first hands each anchor point to the single object it overlaps most,
-  which gives a helmet's points to the person around it. LADA+ keeps every object as a candidate.
-- **Small boxes count as at least 24 px** when deciding which anchor points are inside them, so small objects get
-  candidates on the finer grids.
-- **Class target from TAL.** LADA trains a positive's class score toward 1; LADA+ uses TAL's target, which is lower
-  for worse boxes. The class score then also reflects box quality, which YOLO needs because it has no separate quality
-  branch. This is the largest single gain in the ablation.
-
-On Construction-PPE, with the same trained model, LADA leaves 14% of the objects without any positive and TAL 7%.
-LADA+ leaves 1 of 2961.
-
-<img src="assets/assignment_comparison.jpg" width="560" alt="Positives of TAL, LADA and LADA+ on one image">
-
-*Positive anchor points of each assigner on one validation image, colored by object. Red crossed boxes are objects
-without a positive: 13 of 37 for TAL, 25 for LADA, 0 for LADA+. Image: Ultralytics Construction-PPE dataset
-(CC BY 4.0), cropped and annotated.*
+Step-by-step selection, the ablation and the per-change gains are in [docs/experiments.md](docs/experiments.md) and
+[docs/single-level.md](docs/single-level.md).
 
 ## Options
 
-Set options on a subclass of the trainer:
+Set them on a subclass of the trainer:
 
 ```python
 class MyTrainer(LADADetectionTrainer):
@@ -147,46 +145,53 @@ model.train(data="dataset.yaml", trainer=MyTrainer)
 | Option | What it does | Measured effect |
 |---|---|---|
 | `reg_weight=3` | doubles the weight of the box loss in the cost | level with TAL on large objects, still above TAL in mAP50 on small ones |
-| `select="dynamic_k"` | number of positives per object from its IoUs ([OTA](https://arxiv.org/abs/2103.14259)) | 0.1 to 0.3 points more mAP50-95 on Construction-PPE, no gain on African Wildlife |
-| `box_floor=0.1` (trainer attribute) | minimum box loss weight for a positive | more recall, less precision, same mAP |
+| `r=5` | candidates within 5 instead of 2.5 grid steps of the object's center | single grid, large objects: +0.3 mAP50 / +0.8 mAP50-95; small objects: -0.9 / -0.8 |
+| `min_size=40` | small boxes count as 40 px when choosing candidates | the default for single-grid models when no option is set |
 
-None is on by default. The other options tried did not help; they are listed in
-[docs/experiments.md](docs/experiments.md#options-tried). `LADAPaperDetectionTrainer` trains with LADA as in the
-paper.
+`single_level_model(weights, fuse_p5=False, dfl_offset=1.0)`: `fuse_p5=True` feeds the 32-pixel features into the
+grid (+16% compute, tighter boxes on large objects); `dfl_offset` is how far outside a box, in grid steps, a point may
+still predict it. `TALDetectionTrainer` trains with TAL; use it, not the plain Ultralytics trainer, for a single-grid
+model.
+
+**Supported models.** LADA+: detection models that use Ultralytics' `v8DetectionLoss`. Trained and tested: YOLOv8 and
+YOLO11; same loss, not tested: YOLOv3u, YOLOv5u, YOLOv6, YOLOv9 and YOLO12. Not supported: YOLOv10 and YOLO26
+(end-to-end loss), RT-DETR, segmentation, pose and OBB. Single grid: YOLO11 detection models (n to x).
 
 ## Reproducing
 
 ```bash
-# train TAL, LADA and LADA+ on Construction-PPE with three seeds, then summarize
+# TAL and LADA+ on Construction-PPE, three seeds, then a summary
 python benchmark.py --data construction-ppe.yaml --model yolo11n.pt --epochs 30 --imgsz 416 \
-    --seeds 0 1 2 --assigners tal lada lada+ --devices cpu
+    --seeds 0 1 2 --assigners tal lada+ --devices cpu
 python benchmark.py --summary
 
-# summarize the raw results in this repository
+# summaries of the raw results in this repository
 python benchmark.py --summary --project results/construction-ppe-yolo11n
+python benchmark.py --summary --project results/single-level-construction-ppe
 
 # unit tests
 pytest tests
 ```
 
-The other commands are in [docs/experiments.md](docs/experiments.md#reproducing).
+The single-grid commands are in [docs/single-level.md](docs/single-level.md#reproducing), the others in
+[docs/experiments.md](docs/experiments.md#reproducing).
 
-**Repository structure**
+**Repository layout**
 
 ```
-modules/assigner.py             LADAAssigner (paper) and LADAPlusAssigner (LADA+)
-modules/ultralytics_trainer.py  LADADetectionTrainer and LADAPaperDetectionTrainer
-modules/visualize.py            figure of the selection stages
-tools/assigner_report.py        objects without positives per assigner
-benchmark.py                    training benchmark: TAL vs LADA vs LADA+
+modules/assigner.py             LADAPlusAssigner (LADA+)
+modules/ultralytics_trainer.py  LADADetectionTrainer, TALDetectionTrainer
+modules/single_level.py         single_level_model: YOLO11 with one 16-pixel grid
+modules/cfg/                    the single-grid model configurations
+tools/                          assignment report and figures, mAP by object size, latency, recall by grid points
+benchmark.py                    training benchmark
 results/                        raw results of every reported run
-docs/experiments.md             detailed results and commands
-tests/                          unit tests
+docs/                           detailed results and commands
 ```
 
 ## Citation
 
-LADA+ is based on the LADA paper. If you use this repository, please cite it:
+The cost and the candidate selection of LADA+ come from LADA. If you use this repository, please cite it:
 
 ```bibtex
 @article{han2023lada,
@@ -204,12 +209,10 @@ LADA+ is based on the LADA paper. If you use this repository, please cite it:
 Related work: TOOD/TAL ([arXiv:2108.07755](https://arxiv.org/abs/2108.07755)), from which LADA+ takes its class
 target; PAA ([arXiv:2007.08103](https://arxiv.org/abs/2007.08103)), ATSS
 ([arXiv:1912.02424](https://arxiv.org/abs/1912.02424)) and FCOS ([arXiv:1904.01355](https://arxiv.org/abs/1904.01355)),
-on which LADA builds; and [Ultralytics YOLO](https://github.com/ultralytics/ultralytics). The papers behind the
-options are cited in [docs/experiments.md](docs/experiments.md#options-tried).
-
-Datasets: Ultralytics Construction-PPE and African Wildlife datasets, CC BY 4.0.
+on which LADA builds; and [Ultralytics YOLO](https://github.com/ultralytics/ultralytics). Datasets: Ultralytics
+Construction-PPE and African Wildlife, CC BY 4.0.
 
 ## License
 
-This repository is licensed under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0), the license of
-Ultralytics, on which it builds.
+[GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0), the license of Ultralytics, on which this repository
+builds.
