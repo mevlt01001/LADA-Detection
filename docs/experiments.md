@@ -89,6 +89,12 @@ of its training (TAL, seed 0); counts during training were not measured.
 | LADA (paper) | 425 (14.4%) | 410 of 913 | 425 (14.4%) | 4.10 |
 | **LADA+** | **1 (0.03%)** | **1 of 913** | **136 (4.6%)** | 6.06 |
 
+<img src="../assets/assignment_comparison.jpg" width="560" alt="Positives of TAL, LADA and LADA+ on one image">
+
+*Positive anchor points of each assigner on one validation image, colored by object. Red crossed boxes are objects
+without a positive: 13 of 37 for TAL, 25 for LADA, 0 for LADA+. Image: Ultralytics Construction-PPE dataset
+(CC BY 4.0), cropped and annotated.*
+
 The per-object guarantee does not help on its own. Added to TAL, it rescued only 2 of the 207 objects TAL loses: TAL
 gives an anchor point whose predicted box does not overlap the object an alignment value of zero, so such an object
 has no candidate to keep. In LADA+ it works because CLA ranks candidates even before their boxes overlap the object.
