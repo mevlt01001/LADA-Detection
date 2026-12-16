@@ -4,7 +4,7 @@ Each model is exported at its input size, then all models are timed in alternati
 processes affects them alike. NMS (Ultralytics `non_max_suppression`, IoU 0.7, at most 300 boxes) is timed on the raw
 outputs for real validation images, at the deployment threshold (conf 0.25) and the validation one (conf 0.001).
 
-    python research/single_level/latency.py --models 3lvl.pt:416 p4.pt:416 p4.pt:480 --images path/to/images/val
+    python tools/latency.py --models 3lvl.pt:416 p4.pt:416 p4.pt:480 --images path/to/images/val
 """
 import argparse
 import statistics

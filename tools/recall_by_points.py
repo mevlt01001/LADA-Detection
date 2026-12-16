@@ -5,7 +5,7 @@ Boxes are taken on the letterboxed predict input (longer side imgsz, padded to a
 matched greedily by score, as in COCO. Also splits objects by whether another object has its center in the same grid
 cell. Shows where a single-level model loses objects.
 
-    python research/single_level/recall_by_points.py --weights best.pt --images path/to/images/val --imgsz 416
+    python tools/recall_by_points.py --weights best.pt --images path/to/images/val --imgsz 416
 """
 import argparse
 import math

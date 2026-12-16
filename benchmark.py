@@ -67,9 +67,10 @@ def summarize(path):
         rs = [r for r in rows if label(r) == name]
         cells = []
         for k in [*METRICS, "minutes"]:
-            v = [r[k] for r in rs]
+            v = [r[k] for r in rs if k in r]  # some recorded runs only have mAP
             sd = statistics.stdev(v) if len(v) > 1 else 0.0
-            cells.append(f"{statistics.mean(v):.4f} ± {sd:.4f}" if k != "minutes" else f"{statistics.mean(v):.1f}")
+            cells.append("-" if not v else f"{statistics.mean(v):.4f} ± {sd:.4f}" if k != "minutes"
+                         else f"{statistics.mean(v):.1f}")
         print(f"{name:<{width}}{len(rs):>5}" + "".join(f"{c:>18}" for c in cells))
     by = {(label(r), r["seed"]): r for r in rows}
     for name in labels:
@@ -78,8 +79,9 @@ def summarize(path):
             continue
         print()
         for k in METRICS:
-            d = [by[name, s][k] - by["tal", s][k] for s in seeds]
-            print(f"{name} - tal {k:<9} per seed: " + ", ".join(f"{x:+.4f}" for x in d))
+            d = [by[name, s][k] - by["tal", s][k] for s in seeds if k in by[name, s] and k in by["tal", s]]
+            if d:
+                print(f"{name} - tal {k:<9} per seed: " + ", ".join(f"{x:+.4f}" for x in d))
 
 
 def main():
