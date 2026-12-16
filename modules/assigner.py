@@ -16,7 +16,7 @@ class LADAPlusAssigner(torch.nn.Module):
            left.
         2. Cost of every candidate, from its current prediction: focal class loss + reg_weight * GIoU loss + distance
            from the center beyond half the box.
-        3. The `c2k` cheapest candidates of every grid level, then the `c3k` cheapest of those.
+        3. The `topk_per_level` cheapest candidates of every grid level, then the `topk` cheapest of those.
         4. Positives: the ones cheaper than the mean cost of step 3, and always the cheapest one.
         5. A point that is positive for several objects goes to one of them, so that every object keeps at least one
            positive: first every object gets its cheapest point that no other object needs more (the object with
@@ -31,8 +31,8 @@ class LADAPlusAssigner(torch.nn.Module):
         r (float): radius of the center region, in strides
         min_size (float): smallest box side, in pixels, when picking candidates (0: no enlargement)
         reg_weight (float): weight of the GIoU loss in the cost
-        c2k (int): candidates kept per grid level
-        c3k (int): candidates kept over all levels
+        topk_per_level (int): candidates kept per grid level
+        topk (int): candidates kept over all levels
     """
 
     ANCHOR_SCALE = 8.0  # side of a point's square box, in strides (step 1)
@@ -41,21 +41,22 @@ class LADAPlusAssigner(torch.nn.Module):
     ALPHA, GAMMA = 0.25, 2.0  # focal loss
 
     def __init__(self, strides, nc: int, r: float = 2.5, min_size: float = 24.0, reg_weight: float = 1.5,
-                 c2k: int = 9, c3k: int = 20, eps: float = 1e-9):
+                 topk_per_level: int = 9, topk: int = 20, eps: float = 1e-9):
         super().__init__()
         self.strides = [float(s) for s in strides]
         self.nc = nc
         self.r = r
         self.min_size = min_size
         self.reg_weight = reg_weight
-        self.c2k = c2k
-        self.c3k = c3k
+        self.topk_per_level = topk_per_level
+        self.topk = topk
         self.eps = eps
         self.max_pairs = 1 << 25  # images are assigned in chunks above this many (image, gt, anchor) pairs
         self._level_cache = {}
 
     def extra_repr(self):
-        return f"r={self.r}, min_size={self.min_size}, reg_weight={self.reg_weight}, c2k={self.c2k}, c3k={self.c3k}"
+        return (f"r={self.r}, min_size={self.min_size}, reg_weight={self.reg_weight}, "
+                f"topk_per_level={self.topk_per_level}, topk={self.topk}")
 
     def _levels(self, anc_points: torch.Tensor):
         """Per-level (start, end) anchor index and per-anchor stride. Anchors are ordered level by level."""
@@ -218,10 +219,10 @@ class LADAPlusAssigner(torch.nn.Module):
 
         # 3. cheapest per level, then cheapest overall
         level = torch.bucketize(a, torch.tensor([e for _, e, _ in bounds], device=device), right=True)
-        per_level = self._rank(gkey * len(bounds) + level, cost) < self.c2k
+        per_level = self._rank(gkey * len(bounds) + level, cost) < self.topk_per_level
         i2 = per_level.nonzero().view(-1)
         overall = torch.zeros_like(per_level)
-        overall[i2] = self._rank(gkey[i2], cost[i2]) < self.c3k
+        overall[i2] = self._rank(gkey[i2], cost[i2]) < self.topk
 
         # 4. below the mean cost of step 3, the cheapest one always
         i3 = overall.nonzero().view(-1)
