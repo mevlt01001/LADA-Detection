@@ -55,9 +55,6 @@ class LADAAssigner(torch.nn.Module):
             whose score already matches their IoU cost less
         target_floor (float): soft targets only; an object whose best positive's class target is below this value
             gets its positives' targets raised to it, so its box loss weight is not zero (default 0: off)
-        level_sizes (list[float] | None): object size bounds in pixels, one fewer than the levels: level k only takes
-            gts whose longer side is in [level_sizes[k - 1], level_sizes[k]). For heads whose levels share a stride,
-            e.g. three branches on the stride 16 features. Default None: every level takes every gt.
     """
 
     def __init__(self, strides, nc: int, c2k: int = 9, c3k: int = 20, soft_target: bool | str = False,
@@ -65,12 +62,9 @@ class LADAAssigner(torch.nn.Module):
                  dev_weight: float = 1.0, min_size: float = 0.0, match: str = "iou", keep_all_gts: bool = False,
                  dlt_std: float = 0.0, select: str = "dlt", dk_topq: int = 10, dk_min: int = 1,
                  target_floor: float = 0.0, prior_weight: float = 0.0, cls_cost: str = "focal",
-                 focal_alpha: float = 0.25, focal_gamma: float = 2.0, level_sizes=None, eps: float = 1e-9):
+                 focal_alpha: float = 0.25, focal_gamma: float = 2.0, eps: float = 1e-9):
         super().__init__()
         self.strides = [float(s) for s in strides]
-        if level_sizes is not None and len(level_sizes) != len(self.strides) - 1:
-            raise ValueError(f"level_sizes needs {len(self.strides) - 1} bounds for strides {self.strides}")
-        self.level_sizes = [float(x) for x in level_sizes] if level_sizes is not None else None
         self.nc = nc
         self.c2k = c2k
         self.c3k = c3k
@@ -104,7 +98,6 @@ class LADAAssigner(torch.nn.Module):
         return (f"c2k={self.c2k}, c3k={self.c3k}, soft_target={self.soft_target}, r={self.r}, "
                 f"anchor_scale={self.anchor_scale}, iou_thr={self.iou_thr}, min_size={self.min_size}, "
                 f"match={self.match}, keep_all_gts={self.keep_all_gts}, dlt_std={self.dlt_std}"
-                + (f", level_sizes={self.level_sizes}" if self.level_sizes else "")
                 + (f", select={self.select}" if self.select != "dlt" else "")
                 + (f", dk_min={self.dk_min}" if self.select == "dynamic_k" and self.dk_min != 1 else "")
                 + (f", target_floor={self.target_floor}" if self.target_floor else "")
@@ -270,17 +263,12 @@ class LADAAssigner(torch.nn.Module):
         w, h = (x2 - x1).clamp(min=eps), (y2 - y1).clamp(min=eps)
         short = torch.minimum(w, h)
         pairs = []
-        for li, (s, e, st) in enumerate(bounds):
+        for s, e, st in bounds:
             m = max(st, self.min_size) if self.min_size > 0 else 0.0
             hx = torch.minimum(w.clamp(min=m) / 2, self.r * st * w / short).unsqueeze(-1)  # [B,G,1]
             hy = torch.minimum(h.clamp(min=m) / 2, self.r * st * h / short).unsqueeze(-1)
             inside = ((ax[s:e] - cx.unsqueeze(-1)).abs() < hx) & ((ay[s:e] - cy.unsqueeze(-1)).abs() < hy)
             inside &= valid.unsqueeze(-1)
-            if self.level_sizes:  # this level only takes gts of its size range
-                big = torch.maximum(w, h)
-                lo = self.level_sizes[li - 1] if li > 0 else 0.0
-                hi = self.level_sizes[li] if li < len(self.level_sizes) else float("inf")
-                inside &= ((big >= lo) & (big < hi)).unsqueeze(-1)
             bl, gl, al = inside.nonzero(as_tuple=True)
             pairs.append((bl, gl, al + s))
         b, g, a = (torch.cat(x) for x in zip(*pairs))                             # candidate pairs [N]

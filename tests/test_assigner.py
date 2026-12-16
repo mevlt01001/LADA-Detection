@@ -467,19 +467,3 @@ def test_repeated_stride_levels():
     anc = anc * 16
     bounds, stride_a = LADAPlusAssigner([16, 16], nc=2)._levels(anc)
     assert bounds == [(0, 16, 16.0), (16, 32, 16.0)] and stride_a.shape == (32,)
-
-
-def test_level_sizes_route_gts_to_levels():
-    feats = [torch.zeros(1, 1, 26, 26)] * 3
-    anc, _ = make_anchors(feats, torch.tensor([16.0] * 3), 0.5)
-    anc = anc * 16
-    A = anc.shape[0]
-    gt = torch.tensor([[[100.0, 100.0, 120.0, 118.0], [150.0, 60.0, 210.0, 110.0], [20.0, 30.0, 300.0, 380.0]]])
-    asg = LADAPlusAssigner([16, 16, 16], nc=3, level_sizes=[32, 96])
-    pd_bboxes = gt[:, [0, 0, 1, 1, 2, 2]].repeat_interleave(A // 6 + 1, 1)[:, :A] + torch.randn(1, A, 4)
-    out = asg(torch.full((1, A, 3), 0.3), pd_bboxes, anc, torch.tensor([[[0], [1], [2]]]), gt,
-              torch.ones(1, 3, 1, dtype=torch.bool))
-    fg, gt_idx = out[3][0], out[4][0]
-    level = torch.arange(A) // (A // 3)
-    for g in range(3):
-        assert set(level[fg & (gt_idx == g)].tolist()) == {g}  # each gt only on the level of its size
