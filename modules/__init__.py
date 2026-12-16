@@ -1,6 +1,5 @@
-from .assigner import LADAAssigner, LADAPlusAssigner
+from .assigner import LADAPlusAssigner
 from .single_level import single_level_model
-from .ultralytics_trainer import LADADetectionTrainer, LADAPaperDetectionTrainer, TALDetectionTrainer
+from .ultralytics_trainer import LADADetectionTrainer, TALDetectionTrainer
 
-__all__ = ["LADAAssigner", "LADAPlusAssigner", "LADADetectionTrainer", "LADAPaperDetectionTrainer",
-           "TALDetectionTrainer", "single_level_model"]
+__all__ = ["LADAPlusAssigner", "LADADetectionTrainer", "TALDetectionTrainer", "single_level_model"]
