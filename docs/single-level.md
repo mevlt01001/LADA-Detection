@@ -42,23 +42,27 @@ model.train(data="dataset.yaml", epochs=100, imgsz=640, trainer=LADADetectionTra
 ## Results
 
 YOLO11n from COCO weights, 30 epochs on CPU, validation mAP50 / mAP50-95 of `best.pt`. Values are means over the
-seeds given. A cheaper model has to be compared with the 3-grid model made equally cheap, here by a smaller input:
+runs given. A cheaper model has to be compared with the 3-grid model made equally cheap, here by a smaller input:
 the 3-grid model at 352 px costs as much as the single grid at 416 px.
 
 **Construction-PPE** (many small objects). Time: ONNX Runtime, batch 1, 4-core Xeon 2.1 GHz, all models in one run.
 
-| Model | input | GFLOPs | mAP50 / mAP50-95 | seeds | 1 thread | 4 threads |
+| Model | input | GFLOPs | mAP50 / mAP50-95 | runs | 1 thread | 4 threads |
 |---|---|---|---|---|---|---|
 | 3 grids, TAL | 352 px | 2.0 | 0.630 / **0.413** | 2 | 20.7 ms | 11.2 ms |
-| **16-pixel grid, LADA+** | 416 px | 2.04 | **0.633** / 0.400 | 2 | 20.6 ms | **9.6 ms** |
+| **16-pixel grid, LADA+** | 416 px | 2.04 | **0.631** / 0.399 | 3† | 20.6 ms | **9.6 ms** |
 | 16-pixel grid, TAL | 416 px | 2.04 | 0.539 / 0.359 | 1 | | |
 | 3 grids, TAL | 384 px | 2.39 | 0.652 / **0.439** | 2 | 24.7 ms | 13.8 ms |
 | **16-pixel grid, LADA+** | 480 px | 2.72 | **0.661** / 0.423 | 2 | 28.1 ms | **12.3 ms** |
 | 3 grids, TAL | 416 px | 2.80 | 0.669 / 0.456 | 3 | 28.8 ms | 14.9 ms |
 
+† Seeds 0 and 1 (0.634 / 0.401, 0.633 / 0.399), and a check of the released code: a model built with
+`single_level_model("yolo11n.pt")` and trained with `LADADetectionTrainer` and no options (seed 0, 0.627 / 0.396).
+Its few randomly initialized head layers start from other values than in the seed 0 run.
+
 **African Wildlife** (large objects). Time on a slower machine; compare rows, not tables.
 
-| Model | input | GFLOPs | mAP50 / mAP50-95 | seeds | 1 thread | 4 threads |
+| Model | input | GFLOPs | mAP50 / mAP50-95 | runs | 1 thread | 4 threads |
 |---|---|---|---|---|---|---|
 | 3 grids, TAL | 352 px | 2.0 | 0.925 / 0.755 | 2 | 25.3 ms | 15.1 ms |
 | 16-pixel grid, LADA+ `r=5`, bins 0 .. 15 | 416 px | 2.04 | 0.932 / 0.721 | 2 | 26.7 ms\* | 12.7 ms\* |
@@ -71,11 +75,11 @@ the 3-grid model at 352 px costs as much as the single grid at 416 px.
 
 - **mAP50 against 4-thread time, the single grid is ahead:** the same mAP50 as the 3-grid model at 352 px in 14 %
   less time (PPE), and 0.9 points more than the 3-grid model at 384 px in 11 % less time (PPE).
-- **mAP50-95 is lower:** 1.3 (PPE) to 3.4 (Wildlife) points below the 3-grid model of the same compute. With P5 on
+- **mAP50-95 is lower:** 1.4 (PPE) to 3.4 (Wildlife) points below the 3-grid model of the same compute. With P5 on
   Wildlife, at the same 4-thread time as the 3-grid model at 352 px, it is 0.4 points lower, within the seed-to-seed
   spread there (up to 1.8 points).
 - **On one thread** the time follows the compute: no gain.
-- **LADA+ is what makes the single grid work on small objects:** +9.4 mAP50 and +4.1 mAP50-95 over TAL on the same
+- **LADA+ is what makes the single grid work on small objects:** +9.2 mAP50 and +4.0 mAP50-95 over TAL on the same
   model (PPE). On Wildlife the two are about level.
 - **Longer training** (60 epochs, PPE, seed 0): 3 grids at 416 px 0.681 / 0.468, 16-pixel grid with LADA+
   0.658 / 0.422, with TAL 0.568 / 0.379.

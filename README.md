@@ -67,7 +67,7 @@ Run training from the repository root. Any dataset in the Ultralytics format wor
 ## Results
 
 YOLO11n and YOLOv8n from COCO weights, 30 epochs at 416 × 416 on CPU. Validation mAP50 / mAP50-95 of `best.pt`, mean
-over 2 to 4 training seeds.
+over 2 to 4 training runs.
 
 **LADA+ against the Ultralytics default (TAL)**
 
@@ -86,7 +86,7 @@ LADA+ finds more of the small objects; it does not draw tighter boxes (mAP50-95 
 | Model | Input | Compute | mAP50 / mAP50-95 | Time |
 |---|---|---|---|---|
 | 3 grids, TAL | 352 px | 2.0 GFLOPs | 0.630 / **0.413** | 11.2 ms |
-| **1 grid, LADA+** | 416 px | 2.0 GFLOPs | **0.633** / 0.400 | **9.6 ms** |
+| **1 grid, LADA+** | 416 px | 2.0 GFLOPs | **0.631** / 0.399 | **9.6 ms** |
 | 1 grid, TAL | 416 px | 2.0 GFLOPs | 0.539 / 0.359 | 9.6 ms |
 | 3 grids, TAL | 384 px | 2.4 GFLOPs | 0.652 / **0.439** | 13.8 ms |
 | **1 grid, LADA+** | 480 px | 2.7 GFLOPs | **0.661** / 0.423 | **12.3 ms** |
