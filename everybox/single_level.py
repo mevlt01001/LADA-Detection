@@ -1,11 +1,11 @@
 """
 YOLO11 with a single detection grid (stride 16) instead of three (strides 8, 16 and 32).
 
-    from modules.single_level import single_level_model
-    from modules.ultralytics_trainer import LADADetectionTrainer
+    from everybox.single_level import single_level_model
+    from everybox.ultralytics_trainer import EveryBoxTrainer
 
     model = single_level_model("yolo11n.pt")           # COCO-pretrained, saved as yolo11n-p4.pt
-    model.train(data="dataset.yaml", imgsz=640, trainer=LADADetectionTrainer)
+    model.train(data="dataset.yaml", imgsz=640, trainer=EveryBoxTrainer)
 
 The model keeps the COCO weights of every layer it shares with YOLO11, and its head starts from the stride 16 branch
 of the original head. Its box regression uses signed distances (DFL bins -1 .. 14 strides by default), so a grid point

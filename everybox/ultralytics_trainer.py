@@ -1,7 +1,7 @@
 """
-Ultralytics trainers. `LADADetectionTrainer` trains with LADA+, `TALDetectionTrainer` with Ultralytics' own assigner
+Ultralytics trainers. `EveryBoxTrainer` trains with EveryBox, `TALTrainer` with Ultralytics' own assigner
 (TAL). Both make the loss follow the model's DFL bins, so they also train the single-grid models of
-`modules.single_level`.
+`everybox.single_level`.
 """
 import torch
 from ultralytics.models.yolo.detect import DetectionTrainer
@@ -12,7 +12,7 @@ from ultralytics.utils.metrics import bbox_iou
 from ultralytics.utils.tal import bbox2dist
 from ultralytics.utils.torch_utils import unwrap_model
 
-from .assigner import LADAPlusAssigner
+from .assigner import EveryBoxAssigner
 
 
 def dfl_bins(model):
@@ -84,46 +84,47 @@ def match_dfl(criterion, model, verbose: bool = False):
 
 def apply_assigner(model, verbose: bool = True, **kwargs):
     """
-    Replaces the TaskAlignedAssigner of an Ultralytics detection model's loss with LADA+; keyword arguments go to
-    `LADAPlusAssigner`. Returns the new criterion. Train through `trainer=LADADetectionTrainer`.
+    Replaces the TaskAlignedAssigner of an Ultralytics detection model's loss with EveryBox; keyword arguments go to
+    `EveryBoxAssigner`. Returns the new criterion. Train through `trainer=EveryBoxTrainer`.
     """
     model = unwrap_model(model)
     criterion = model.init_criterion()
     if not isinstance(criterion, v8DetectionLoss):
-        raise NotImplementedError(f"LADA+ supports v8DetectionLoss based models only, got {type(criterion).__name__}.")
+        raise NotImplementedError(f"EveryBox supports v8DetectionLoss based models only, "
+                                  f"got {type(criterion).__name__}.")
     match_dfl(criterion, model, verbose)
-    criterion.assigner = LADAPlusAssigner(strides=criterion.stride.tolist(), nc=criterion.nc, **kwargs)
+    criterion.assigner = EveryBoxAssigner(strides=criterion.stride.tolist(), nc=criterion.nc, **kwargs)
     model.criterion = criterion
     if verbose:
-        LOGGER.info(f"LADA+ enabled ({criterion.assigner.extra_repr()})")
+        LOGGER.info(f"EveryBox enabled ({criterion.assigner.extra_repr()})")
     return criterion
 
 
 def _attach(trainer, verbose: bool = True, **kwargs):
-    """Puts LADA+ on the trained model and on its EMA copy, which computes the validation losses."""
+    """Puts EveryBox on the trained model and on its EMA copy, which computes the validation losses."""
     ema = getattr(getattr(trainer, "ema", None), "ema", None)
     for i, m in enumerate((trainer.model, ema)):
         if m is not None and not isinstance(getattr(getattr(unwrap_model(m), "criterion", None), "assigner", None),
-                                            LADAPlusAssigner):
+                                            EveryBoxAssigner):
             apply_assigner(m, verbose=verbose and i == 0, **kwargs)
 
 
-class LADADetectionTrainer(DetectionTrainer):
+class EveryBoxTrainer(DetectionTrainer):
     """
-    Standard Ultralytics `DetectionTrainer` whose loss uses `LADAPlusAssigner` (LADA+) instead of
+    Standard Ultralytics `DetectionTrainer` whose loss uses `EveryBoxAssigner` instead of
     `TaskAlignedAssigner`. Dataloader, augmentation, AMP, EMA, validation (mAP), checkpoints (`best.pt`, `last.pt`)
     are untouched, so the resulting weights are ordinary Ultralytics checkpoints.
 
         model = YOLO("yolo11n.pt")
-        model.train(data="dataset.yaml", epochs=100, imgsz=640, trainer=LADADetectionTrainer)
+        model.train(data="dataset.yaml", epochs=100, imgsz=640, trainer=EveryBoxTrainer)
 
         model = YOLO("runs/detect/train/weights/best.pt")  # loads without this repository
         model.export(format="onnx")
 
-    `assigner_kwargs` are the arguments of `LADAPlusAssigner`. A single-grid model (`modules.single_level`) with no
+    `assigner_kwargs` are the arguments of `EveryBoxAssigner`. A single-grid model (`everybox.single_level`) with no
     `assigner_kwargs` gets `SINGLE_LEVEL_KWARGS`. Subclass to change them:
 
-        class MyTrainer(LADADetectionTrainer):
+        class MyTrainer(EveryBoxTrainer):
             assigner_kwargs = {"reg_weight": 3.0}
     """
     assigner_kwargs = {}
@@ -143,7 +144,7 @@ class LADADetectionTrainer(DetectionTrainer):
         return super().validate()
 
 
-class TALDetectionTrainer(DetectionTrainer):
+class TALTrainer(DetectionTrainer):
     """Ultralytics' own training (TaskAlignedAssigner), with a loss that follows the model's DFL bins (`dfl_bins`).
     For a standard head it is the plain `DetectionTrainer`. The TAL reference of `benchmark.py`."""
 
@@ -163,4 +164,4 @@ class TALDetectionTrainer(DetectionTrainer):
         return super().validate()
 
 
-TRAINERS = {"tal": TALDetectionTrainer, "lada+": LADADetectionTrainer}
+TRAINERS = {"tal": TALTrainer, "everybox": EveryBoxTrainer}

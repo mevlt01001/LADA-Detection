@@ -3,7 +3,7 @@ import torch
 from ultralytics.utils.metrics import bbox_iou
 from ultralytics.utils.tal import make_anchors
 
-from modules.assigner import LADAPlusAssigner
+from everybox.assigner import EveryBoxAssigner
 
 STRIDES = [8, 16, 32]
 NC = 5
@@ -58,7 +58,7 @@ BOXES = [
 def test_no_gt():
     anc = anchors()
     scores, bboxes = predictions(anc)
-    out = LADAPlusAssigner(STRIDES, NC)(scores, bboxes, anc, torch.zeros(1, 0, 1), torch.zeros(1, 0, 4),
+    out = EveryBoxAssigner(STRIDES, NC)(scores, bboxes, anc, torch.zeros(1, 0, 1), torch.zeros(1, 0, 4),
                                         torch.zeros(1, 0, 1))
     assert not out[3].any()
     assert out[2].sum() == 0
@@ -66,7 +66,7 @@ def test_no_gt():
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_every_gt_gets_positives(seed):
-    _, _, _, out = run(LADAPlusAssigner(STRIDES, NC), BOXES, seed=seed)
+    _, _, _, out = run(EveryBoxAssigner(STRIDES, NC), BOXES, seed=seed)
     per = positives_per_gt(out, len(BOXES))
     assert all(1 <= n <= 20 for n in per), per
 
@@ -80,43 +80,43 @@ def test_small_object_inside_large():
     scores[0, (anc == torch.tensor([240.0, 304.0])).all(1), 0] = 0.95
     bboxes = gt[:, :1].expand(1, anc.shape[0], 4).clone()
     labels = torch.tensor([0.0, 1.0]).view(1, 2, 1)
-    out = LADAPlusAssigner(STRIDES, NC)(scores, bboxes, anc, labels, gt, torch.ones(1, 2, 1))
+    out = EveryBoxAssigner(STRIDES, NC)(scores, bboxes, anc, labels, gt, torch.ones(1, 2, 1))
     assert all(n >= 1 for n in positives_per_gt(out, 2))
 
 
 def test_objects_share_candidates():
     # overlapping objects keep their shared candidate points; each point then goes to one of them
     boxes = [[100, 100, 300, 300], [150, 150, 400, 350], [120, 90, 180, 160]]
-    cand = stages(LADAPlusAssigner(STRIDES, NC), boxes)["candidates"][0]
+    cand = stages(EveryBoxAssigner(STRIDES, NC), boxes)["candidates"][0]
     assert (cand.sum(0) > 1).sum() > 3
-    _, _, _, out = run(LADAPlusAssigner(STRIDES, NC), boxes)
+    _, _, _, out = run(EveryBoxAssigner(STRIDES, NC), boxes)
     assert all(n >= 1 for n in positives_per_gt(out, 3))
 
 
 def test_resolve_keeps_one_positive_per_gt():
     # gt 0 has the lowest cost on every anchor it shares with gt 1
     akey, gkey = torch.tensor([0, 1, 2, 0, 1]), torch.tensor([0, 0, 0, 1, 1])
-    win = LADAPlusAssigner._resolve(akey, gkey, torch.tensor([1.0, 2.0, 3.0, 5.0, 4.0]), 3, 2)
+    win = EveryBoxAssigner._resolve(akey, gkey, torch.tensor([1.0, 2.0, 3.0, 5.0, 4.0]), 3, 2)
     assert win.tolist() == [True, False, True, False, True]
     # both gts have their best pair on anchor 0: the loser gets its next best free anchor
     akey, gkey = torch.tensor([0, 1, 0, 1]), torch.tensor([0, 0, 1, 1])
-    win = LADAPlusAssigner._resolve(akey, gkey, torch.tensor([1.0, 2.0, 1.5, 3.0]), 2, 2)
+    win = EveryBoxAssigner._resolve(akey, gkey, torch.tensor([1.0, 2.0, 1.5, 3.0]), 2, 2)
     assert win.tolist() == [True, False, False, True]
     # gt 1 has a single pair, on gt 0's best anchor: it wins it, gt 0 keeps its other anchors
     akey, gkey = torch.tensor([0, 1, 2, 0]), torch.tensor([0, 0, 0, 1])
-    win = LADAPlusAssigner._resolve(akey, gkey, torch.tensor([1.0, 2.0, 3.0, 4.0]), 3, 2)
+    win = EveryBoxAssigner._resolve(akey, gkey, torch.tensor([1.0, 2.0, 3.0, 4.0]), 3, 2)
     assert win.tolist() == [False, True, True, True]
 
 
 def test_padding_is_ignored():
     boxes = BOXES[:2] + [[0, 0, 0, 0]]
-    _, _, _, out = run(LADAPlusAssigner(STRIDES, NC), boxes, mask=[1, 1, 0])
+    _, _, _, out = run(EveryBoxAssigner(STRIDES, NC), boxes, mask=[1, 1, 0])
     assert positives_per_gt(out, 3)[2] == 0
 
 
 def test_targets_match_assigned_gt():
     labels = [0, 1, 2, 3, 4]
-    _, gt, bboxes, out = run(LADAPlusAssigner(STRIDES, NC), BOXES, labels=labels)
+    _, gt, bboxes, out = run(EveryBoxAssigner(STRIDES, NC), BOXES, labels=labels)
     target_labels, target_bboxes, target_scores, fg, idx = (x[0] for x in out)
     assert torch.equal(target_labels[fg], torch.tensor(labels)[idx[fg]])
     assert torch.equal(target_bboxes[fg], gt[0][idx[fg]])
@@ -126,7 +126,7 @@ def test_targets_match_assigned_gt():
 
 
 def test_align_target():
-    _, _, bboxes, out = run(LADAPlusAssigner(STRIDES, NC), BOXES)
+    _, _, bboxes, out = run(EveryBoxAssigner(STRIDES, NC), BOXES)
     _, target_bboxes, target_scores, fg, gt_idx = (x[0] for x in out)
     ciou = bbox_iou(bboxes[0][fg], target_bboxes[fg], xywh=False, CIoU=True).view(-1).clamp(min=0)
     t = target_scores[fg].sum(-1)
@@ -141,29 +141,29 @@ def test_align_target():
 
 
 def test_positives_inside_gt():
-    anc, gt, _, out = run(LADAPlusAssigner(STRIDES, NC), BOXES[2:])
+    anc, gt, _, out = run(EveryBoxAssigner(STRIDES, NC), BOXES[2:])
     fg, idx = out[3][0], out[4][0]
     p, box = anc[fg], gt[0][idx[fg]]
     assert ((p > box[:, :2]) & (p < box[:, 2:])).all()
 
 
 def test_center_region_follows_aspect_ratio():
-    cand = anchors()[stages(LADAPlusAssigner(STRIDES, NC), [[20., 400., 620., 440.]])["candidates"][0, 0]]
+    cand = anchors()[stages(EveryBoxAssigner(STRIDES, NC), [[20., 400., 620., 440.]])["candidates"][0, 0]]
     span = cand.max(0).values - cand.min(0).values
     assert span[0] > 4 * span[1]
 
 
 def test_options_change_candidates():
     small = [[300, 300, 306, 306]]
-    n = lambda **kw: int(stages(LADAPlusAssigner(STRIDES, NC, **kw), small)["candidates"].sum())
+    n = lambda **kw: int(stages(EveryBoxAssigner(STRIDES, NC, **kw), small)["candidates"].sum())
     assert n(min_size=40) > n() > n(min_size=0)
     big = [[60, 60, 600, 600]]
-    m = lambda **kw: int(stages(LADAPlusAssigner(STRIDES, NC, **kw), big)["candidates"].sum())
+    m = lambda **kw: int(stages(EveryBoxAssigner(STRIDES, NC, **kw), big)["candidates"].sum())
     assert m(r=5) > m()
 
 
 def test_stages_are_nested():
-    st = stages(LADAPlusAssigner(STRIDES, NC), BOXES)
+    st = stages(EveryBoxAssigner(STRIDES, NC), BOXES)
     assert (st["positives"] <= st["overall"]).all() and (st["overall"] <= st["per_level"]).all()
     assert (st["per_level"] <= st["candidates"]).all() and (st["overall"].sum(-1) <= 20).all()
 
@@ -174,8 +174,8 @@ def test_chunked_equals_full():
     gt = torch.tensor([BOXES] * 4, dtype=torch.float)
     lb = torch.randint(0, NC, (4, len(BOXES), 1)).float()
     mk = torch.ones(4, len(BOXES), 1)
-    full = LADAPlusAssigner(STRIDES, NC)(scores, bboxes, anc, lb, gt, mk)
-    small = LADAPlusAssigner(STRIDES, NC)
+    full = EveryBoxAssigner(STRIDES, NC)(scores, bboxes, anc, lb, gt, mk)
+    small = EveryBoxAssigner(STRIDES, NC)
     small.max_pairs = len(BOXES) * anc.shape[0]  # one image per chunk
     chunked = small(scores, bboxes, anc, lb, gt, mk)
     for i, (x, y) in enumerate(zip(full, chunked)):
@@ -186,7 +186,7 @@ def test_ultralytics_loss_backward():
     from ultralytics import YOLO
     from ultralytics.cfg import get_cfg
 
-    from modules.ultralytics_trainer import apply_assigner
+    from everybox.ultralytics_trainer import apply_assigner
 
     model = YOLO("yolo11n.yaml").model
     model.args = get_cfg()
@@ -201,13 +201,13 @@ def test_ultralytics_loss_backward():
     loss, _ = model.loss(batch)
     loss.sum().backward()
     assert torch.isfinite(loss).all()
-    assert type(model.criterion.assigner) is LADAPlusAssigner
+    assert type(model.criterion.assigner) is EveryBoxAssigner
 
 
 def test_trainers():
-    from modules.ultralytics_trainer import TRAINERS, LADADetectionTrainer, TALDetectionTrainer
+    from everybox.ultralytics_trainer import TRAINERS, EveryBoxTrainer, TALTrainer
 
-    assert TRAINERS == {"tal": TALDetectionTrainer, "lada+": LADADetectionTrainer}
+    assert TRAINERS == {"tal": TALTrainer, "everybox": EveryBoxTrainer}
 
 
 def test_dfl_bins():
@@ -215,7 +215,7 @@ def test_dfl_bins():
     from ultralytics.cfg import get_cfg
     from ultralytics.utils.loss import BboxLoss, DFLoss
 
-    from modules.ultralytics_trainer import BinnedBboxLoss, BinnedDFLoss, apply_assigner, dfl_bins
+    from everybox.ultralytics_trainer import BinnedBboxLoss, BinnedDFLoss, apply_assigner, dfl_bins
 
     model = YOLO("yolo11n.yaml").model
     model.args = get_cfg()
@@ -255,8 +255,8 @@ def test_single_level_model(tmp_path, fuse_p5):
     from ultralytics import YOLO
     from ultralytics.cfg import get_cfg
 
-    from modules.single_level import single_level_model
-    from modules.ultralytics_trainer import BinnedBboxLoss, LADADetectionTrainer, apply_assigner
+    from everybox.single_level import single_level_model
+    from everybox.ultralytics_trainer import BinnedBboxLoss, EveryBoxTrainer, apply_assigner
 
     source = YOLO("yolo11n.yaml")
     model = single_level_model(source, out=tmp_path / "p4.pt", fuse_p5=fuse_p5, verbose=False).model.float()
@@ -271,7 +271,7 @@ def test_single_level_model(tmp_path, fuse_p5):
     assert model(torch.zeros(1, 3, 416, 416))[0].shape == (1, 84, 26 * 26)  # one 26 x 26 grid
     model.train()
     model.args = get_cfg()
-    trainer = LADADetectionTrainer.__new__(LADADetectionTrainer)
+    trainer = EveryBoxTrainer.__new__(EveryBoxTrainer)
     trainer.model = model
     assert trainer._options()["min_size"] == 40.0  # the single-level default
     criterion = apply_assigner(model, verbose=False, **trainer._options())
@@ -285,7 +285,7 @@ def test_single_level_model(tmp_path, fuse_p5):
 def test_single_level_model_needs_yolo11(tmp_path):
     from ultralytics import YOLO
 
-    from modules.single_level import single_level_model
+    from everybox.single_level import single_level_model
 
     with pytest.raises(ValueError):
         single_level_model(YOLO("yolov8n.yaml"), out=tmp_path / "x.pt", verbose=False)

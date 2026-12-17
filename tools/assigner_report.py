@@ -1,5 +1,5 @@
 """
-Compares the label assignment of TAL (the Ultralytics default) and LADA+ on a labeled image folder, using the
+Compares the label assignment of TAL (the Ultralytics default) and EveryBox on a labeled image folder, using the
 predictions of a trained model:
 
     python tools/assigner_report.py --weights best.pt --images datasets/ppe/images/val --imgsz 416
@@ -10,7 +10,7 @@ predictions of a trained model:
 For each assigner it counts the objects that get no positive anchor point (no loss at all) and the objects whose
 positives all have a zero class target (no box loss weight either, as the Ultralytics loss weights boxes by the class
 target). `--figure` draws the positives of both side by side on the image where TAL leaves the most objects without
-one (or on `--image`). `--stages` draws the steps of LADA+ on `--image` (or the first image), one row per grid level.
+one (or on `--image`). `--stages` draws the steps of EveryBox on `--image` (or the first image), one row per grid level.
 Labels are read from the YOLO txt next to each image (`images/x.jpg` -> `labels/x.txt`).
 """
 import argparse
@@ -26,8 +26,8 @@ from ultralytics.cfg import get_cfg
 from ultralytics.data.utils import IMG_FORMATS, img2label_paths
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from modules.assigner import LADAPlusAssigner  # noqa: E402
-from modules.ultralytics_trainer import LADADetectionTrainer, match_dfl  # noqa: E402
+from everybox.assigner import EveryBoxAssigner  # noqa: E402
+from everybox.ultralytics_trainer import EveryBoxTrainer, match_dfl  # noqa: E402
 
 SMALL = 16  # px, longest side on the letterboxed image
 STAGES = ("candidates", "per_level", "overall", "positives")
@@ -65,8 +65,8 @@ def load(weights, imgsz):
             m.eval()
     model.criterion = criterion = match_dfl(model.init_criterion(), model)  # decode boxes with the model's bins
     stride, nc = criterion.stride.tolist(), criterion.nc
-    plus = LADADetectionTrainer.SINGLE_LEVEL_KWARGS if len(stride) == 1 else {}  # as the trainer would
-    assigners = {"TAL": criterion.assigner, "LADA+": LADAPlusAssigner(stride, nc, **plus)}
+    plus = EveryBoxTrainer.SINGLE_LEVEL_KWARGS if len(stride) == 1 else {}  # as the trainer would
+    assigners = {"TAL": criterion.assigner, "EveryBox": EveryBoxAssigner(stride, nc, **plus)}
     return model, assigners
 
 
@@ -123,7 +123,7 @@ def report(model, assigners, images, imgsz):
             s["positives"] += int(count.sum())
             s["ms"] += ms
             lost[name] = int((count == 0).sum())
-        if lost["LADA+"] == 0 and lost["TAL"] > best[0]:
+        if lost["EveryBox"] == 0 and lost["TAL"] > best[0]:
             best = (lost["TAL"], image)
 
     print(f"{n_img} images, {n_gt} objects, {n_small} smaller than {SMALL} px (imgsz={imgsz})\n")
@@ -181,7 +181,7 @@ def figure(model, assigners, image, imgsz, out, width=1400, margin=12):
 
 def stages(model, assigners, image, imgsz, out):
     img, args = assigner_inputs(model, image, imgsz)
-    asg = assigners["LADA+"]
+    asg = assigners["EveryBox"]
     st = asg.stages(*args)
     _, stride_a = asg._levels(args[2].float())
     cv2.imwrite(str(out), draw_stages(img, args[4][0], args[2], stride_a, {k: st[k][0] for k in STAGES}))
@@ -189,7 +189,7 @@ def stages(model, assigners, image, imgsz, out):
 
 
 def draw_stages(img, gt, anc, stride_a, stages, cell=480, min_width=280):
-    """LADA+ steps for one image: one row per grid level, one column per step. The letterbox padding is cropped
+    """EveryBox steps for one image: one row per grid level, one column per step. The letterbox padding is cropped
     away."""
     content = (img != 114).any(-1)
     ys, xs = content.any(1).nonzero()[0], content.any(0).nonzero()[0]
@@ -234,7 +234,7 @@ def main():
     p.add_argument("--images", required=True, help="folder of labeled images, e.g. the validation split")
     p.add_argument("--imgsz", type=int, default=640)
     p.add_argument("--figure", help="also save a side-by-side figure of the positives to this path")
-    p.add_argument("--stages", help="also save the LADA+ steps for one image to this path")
+    p.add_argument("--stages", help="also save the EveryBox steps for one image to this path")
     p.add_argument("--image", help="image for --figure (default: where TAL leaves the most objects without a "
                                    "positive) and --stages (default: the first image)")
     a = p.parse_args()
