@@ -16,9 +16,9 @@ import datetime
 from pathlib import Path
 
 import torch
-import yaml
 from ultralytics import YOLO, __version__
 from ultralytics.nn.tasks import DetectionModel
+from ultralytics.utils import YAML
 
 CFG = Path(__file__).parent / "cfg"
 
@@ -46,7 +46,7 @@ def single_level_model(weights="yolo11n.pt", out=None, fuse_p5: bool = False, df
     """
     source = weights if isinstance(weights, YOLO) else YOLO(weights)
     old = source.model.float()
-    cfg = yaml.safe_load((CFG / ("yolo11-p4f.yaml" if fuse_p5 else "yolo11-p4.yaml")).read_text())
+    cfg = YAML.load(CFG / ("yolo11-p4f.yaml" if fuse_p5 else "yolo11-p4.yaml"))
     cfg["scale"], cfg["nc"] = old.yaml.get("scale", "n"), old.yaml["nc"]  # same size and classes as the source
     new = DetectionModel(cfg, verbose=False)
     keep = len(cfg["backbone"]) + (12 if fuse_p5 else 9)  # leading layers that are the same as in YOLO11
