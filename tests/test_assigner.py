@@ -204,6 +204,31 @@ def test_ultralytics_loss_backward():
     assert type(model.criterion.assigner) is EveryBoxAssigner
 
 
+
+def test_end_to_end_loss():
+    """YOLO26: EveryBox in the one-to-many branch, TAL (one point per object) in the one-to-one branch."""
+    from ultralytics import YOLO
+    from ultralytics.cfg import get_cfg
+    from ultralytics.utils.tal import TaskAlignedAssigner
+
+    from everybox.ultralytics_trainer import apply_assigner
+
+    model = YOLO("yolo26n.yaml").model
+    model.args = get_cfg()
+    criterion = apply_assigner(model, verbose=False)
+    assert type(criterion.one2many.assigner) is EveryBoxAssigner
+    assert type(criterion.one2one.assigner) is TaskAlignedAssigner
+    model.train()
+    batch = {
+        "img": torch.rand(2, 3, 320, 320),
+        "batch_idx": torch.tensor([0., 0., 1.]),
+        "cls": torch.tensor([[1.], [2.], [3.]]),
+        "bboxes": torch.tensor([[0.5, 0.5, 0.3, 0.4], [0.2, 0.2, 0.05, 0.05], [0.6, 0.4, 0.5, 0.2]]),
+    }
+    loss, _ = model.loss(batch)
+    loss.sum().backward()
+    assert torch.isfinite(loss).all()
+
 def test_trainers():
     from everybox.ultralytics_trainer import TRAINERS, EveryBoxTrainer, TALTrainer
 
