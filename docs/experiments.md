@@ -88,7 +88,7 @@ its training (TAL, seed 0); counts during training were not measured.
 
 The animation at the top of the [README](../README.md) shows both on one image.
 
-<img src="../assets/lada_plus_stages.jpg" width="760" alt="LADA+ selection stages, one row per grid level">
+<img src="../assets/everybox_stages.jpg" width="760" alt="LADA+ selection stages, one row per grid level">
 
 *The steps of LADA+ on one validation image, one row per grid level: the candidates, the 9 cheapest per level, the 20
 cheapest, and the positives (before every point is given to one object). Each color is one labeled object.*
