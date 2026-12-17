@@ -1,6 +1,6 @@
 # Experiments
 
-Details behind the LADA+ results in the [README](../README.md): setup, per-seed results, cost, the `reg_weight`
+Details behind the EveryBox results in the [README](../README.md): setup, per-seed results, cost, the `reg_weight`
 option, and the commands to reproduce them. The single-grid models are covered in [single-level.md](single-level.md). The raw result of every run is in [`results/`](../results).
 
 - [Setup](#setup)
@@ -36,24 +36,24 @@ under 16 px there.
 | Model | Assigner | Seeds | mAP50 | mAP50-95 | Precision | Recall |
 |---|---|---|---|---|---|---|
 | YOLO11n | TAL (Ultralytics default) | 3 | 0.669 ± 0.002 | **0.456** ± 0.001 | **0.850** | 0.613 |
-| YOLO11n | **LADA+** | 3 | **0.680** ± 0.003 | **0.456** ± 0.000 | 0.826 | **0.626** |
+| YOLO11n | **EveryBox** | 3 | **0.680** ± 0.003 | **0.456** ± 0.000 | 0.826 | **0.626** |
 | YOLOv8n | TAL (Ultralytics default) | 2 | 0.671 ± 0.004 | 0.454 ± 0.004 | **0.828** | 0.615 |
-| YOLOv8n | **LADA+** | 2 | **0.683** ± 0.002 | **0.455** ± 0.003 | 0.823 | **0.632** |
+| YOLOv8n | **EveryBox** | 2 | **0.683** ± 0.002 | **0.455** ± 0.003 | 0.823 | **0.632** |
 
-Paired by seed, LADA+ minus TAL in percentage points:
+Paired by seed, EveryBox minus TAL in percentage points:
 
 | Model | mAP50 | mAP50-95 | Recall | Precision |
 |---|---|---|---|---|
 | YOLO11n (seeds 0, 1, 2) | +1.28, +1.30, +0.85 | −0.15, −0.10, −0.02 | −1.36, +2.50, +2.67 | +3.13, −3.58, −6.68 |
 | YOLOv8n (seeds 0, 1) | +1.30, +1.01 | +0.16, −0.05 | +2.07, +1.38 | −2.45, +1.33 |
 
-- **mAP50:** LADA+ is higher in all 5 paired runs, by 0.9 to 1.3 points, more than the spread between seeds.
+- **mAP50:** EveryBox is higher in all 5 paired runs, by 0.9 to 1.3 points, more than the spread between seeds.
 - **mAP50-95:** within ±0.2 points of TAL.
 - **Precision and recall:** measured at a single confidence threshold; they vary a lot between seeds.
 
-<img src="../assets/results.png" width="760" alt="Validation mAP50 and mAP50-95 per epoch for TAL and LADA+, YOLO11n on Construction-PPE">
+<img src="../assets/results.png" width="760" alt="Validation mAP50 and mAP50-95 per epoch for TAL and EveryBox, YOLO11n on Construction-PPE">
 
-*Validation mAP after every epoch. LADA+'s mean mAP50 is at or above TAL's in every epoch; in mAP50-95 the two stay
+*Validation mAP after every epoch. EveryBox's mean mAP50 is at or above TAL's in every epoch; in mAP50-95 the two stay
 within 0.6 points of each other.*
 
 ## African Wildlife
@@ -63,16 +63,16 @@ YOLO11n:
 | Assigner | Seeds | mAP50 | mAP50-95 | Precision | Recall |
 |---|---|---|---|---|---|
 | TAL (Ultralytics default) | 4 | **0.944** ± 0.007 | **0.771** ± 0.008 | 0.934 | 0.881 |
-| **LADA+** | 4 | 0.934 ± 0.006 | 0.765 ± 0.005 | 0.935 | 0.873 |
-| LADA+ with `reg_weight=3` | 4 | 0.942 ± 0.011 | **0.771** ± 0.008 | **0.947** | **0.884** |
+| **EveryBox** | 4 | 0.934 ± 0.006 | 0.765 ± 0.005 | 0.935 | 0.873 |
+| EveryBox with `reg_weight=3` | 4 | 0.942 ± 0.011 | **0.771** ± 0.008 | **0.947** | **0.884** |
 
-- **LADA+ is below TAL** by 1.0 point in mAP50 (in all 4 paired seeds) and 0.6 in mAP50-95 (in 2 of 4). The spread
+- **EveryBox is below TAL** by 1.0 point in mAP50 (in all 4 paired seeds) and 0.6 in mAP50-95 (in 2 of 4). The spread
   between seeds is large: TAL's mAP50-95 ranges from 0.764 to 0.782.
-- **Why:** LADA+'s per-object guarantee and small-object enlargement have nothing to do here, because TAL already gives
-  every animal positives. LADA+ gives these objects about as many positives as TAL, from the same grid levels; what
+- **Why:** EveryBox's per-object guarantee and small-object enlargement have nothing to do here, because TAL already gives
+  every animal positives. EveryBox gives these objects about as many positives as TAL, from the same grid levels; what
   differs is the cost that ranks the candidates.
-- **`reg_weight=3`:** doubling the weight of the box (GIoU) term in that cost brings LADA+ level with TAL, and above
-  default LADA+ in 3 of 4 seeds in both metrics.
+- **`reg_weight=3`:** doubling the weight of the box (GIoU) term in that cost brings EveryBox level with TAL, and above
+  default EveryBox in 3 of 4 seeds in both metrics.
 
 ## Objects left without a positive
 
@@ -84,19 +84,19 @@ its training (TAL, seed 0); counts during training were not measured.
 | Assigner | Objects with no positive | of which small (< 16 px) | Objects with zero loss weight | Positives per object |
 |---|---|---|---|---|
 | TAL | 207 (7.0%) | 201 of 913 | 224 (7.6%) | 6.69 |
-| **LADA+** | **1 (0.03%)** | **1 of 913** | **136 (4.6%)** | 6.06 |
+| **EveryBox** | **1 (0.03%)** | **1 of 913** | **136 (4.6%)** | 6.06 |
 
 The animation at the top of the [README](../README.md) shows both on one image.
 
-<img src="../assets/everybox_stages.jpg" width="760" alt="LADA+ selection stages, one row per grid level">
+<img src="../assets/everybox_stages.jpg" width="760" alt="EveryBox selection stages, one row per grid level">
 
-*The steps of LADA+ on one validation image, one row per grid level: the candidates, the 9 cheapest per level, the 20
+*The steps of EveryBox on one validation image, one row per grid level: the candidates, the 9 cheapest per level, the 20
 cheapest, and the positives (before every point is given to one object). Each color is one labeled object.*
 
 ## Cost
 
-- **Training time:** the same within noise: 32.8 (TAL) and 33.3 (LADA+) minutes per YOLO11n run on Construction-PPE.
-- **Assigner call:** 1.8 ms (TAL) and 2.5 ms (LADA+) per image at batch size 1 on CPU, small next to the forward and
+- **Training time:** the same within noise: 32.8 (TAL) and 33.3 (EveryBox) minutes per YOLO11n run on Construction-PPE.
+- **Assigner call:** 1.8 ms (TAL) and 2.5 ms (EveryBox) per image at batch size 1 on CPU, small next to the forward and
   backward pass.
 - **Inference:** unchanged; the assigner is only used in training.
 
@@ -104,7 +104,7 @@ cheapest, and the positives (before every point is given to one object). Each co
 
 `reg_weight=3` doubles the weight of the box (GIoU) term in the cost that ranks the candidates (default 1.5):
 
-| Setting | TAL | LADA+ | LADA+ `reg_weight=3` |
+| Setting | TAL | EveryBox | EveryBox `reg_weight=3` |
 |---|---|---|---|
 | Construction-PPE, YOLO11n, 3 seeds | 0.669 / 0.456 | 0.680 / 0.456 | **0.681** / **0.457** |
 | Construction-PPE, YOLOv8n, 2 seeds | 0.671 / 0.454 | **0.683** / **0.455** | 0.678 / 0.452 |
@@ -113,7 +113,7 @@ cheapest, and the positives (before every point is given to one object). Each co
 *mAP50 / mAP50-95, mean over seeds.*
 
 - **African Wildlife:** level with TAL.
-- **Construction-PPE:** its mAP50 stays above TAL's in all 5 runs; against default LADA+ it is about equal with
+- **Construction-PPE:** its mAP50 stays above TAL's in all 5 runs; against default EveryBox it is about equal with
   YOLO11n and slightly lower with YOLOv8n (0.5 points of mAP50 and 0.3 of mAP50-95, in both seeds).
 
 It is therefore an option for datasets of large objects, not the default.
@@ -122,30 +122,30 @@ It is therefore an option for datasets of large objects, not the default.
 
 - **Scale:** two datasets, nano models, 30 epochs at 416 px on CPU.
 - **Seeds:** 2 to 4 per setting.
-- **Scripts:** the Construction-PPE runs of TAL, of LADA+ seeds 1 and 2 and of YOLOv8n were made with an earlier
+- **Scripts:** the Construction-PPE runs of TAL, of EveryBox seeds 1 and 2 and of YOLOv8n were made with an earlier
   experiment script that calls the same trainers with the same settings. All other runs used `benchmark.py`, which
-  reproduced the earlier LADA+ seed 0 result exactly (0.6794 / 0.4560). Each row of `results/` names its script.
+  reproduced the earlier EveryBox seed 0 result exactly (0.6794 / 0.4560). Each row of `results/` names its script.
 
 ## Reproducing
 
 ```bash
 # Construction-PPE (Ultralytics downloads the dataset on first use)
 python benchmark.py --data construction-ppe.yaml --model yolo11n.pt --epochs 30 --imgsz 416 \
-    --seeds 0 1 2 --assigners tal lada+ --devices cpu
+    --seeds 0 1 2 --assigners tal everybox --devices cpu
 python benchmark.py --summary   # mean ± std and per-seed differences
 
 # African Wildlife
 python benchmark.py --data african-wildlife.yaml --model yolo11n.pt --epochs 30 --imgsz 416 \
-    --seeds 0 1 2 3 --assigners tal lada+ --devices cpu --project runs/wild
+    --seeds 0 1 2 3 --assigners tal everybox --devices cpu --project runs/wild
 
 # an option, e.g. reg_weight=3
 python benchmark.py --data african-wildlife.yaml --model yolo11n.pt --epochs 30 --imgsz 416 \
-    --seeds 0 --assigners lada+ --assigner-kwargs '{"reg_weight": 3.0}' --tag reg3 --devices cpu --project runs/wild
+    --seeds 0 --assigners everybox --assigner-kwargs '{"reg_weight": 3.0}' --tag reg3 --devices cpu --project runs/wild
 
 # the tables above, from the raw results in this repository
 python benchmark.py --summary --project results/construction-ppe-yolo11n
 
-# objects without positives, a side-by-side figure, and the steps of LADA+ on one image
+# objects without positives, a side-by-side figure, and the steps of EveryBox on one image
 python tools/assigner_report.py --weights runs/benchmark/yolo11n_tal_s0/weights/best.pt \
     --images path/to/construction-ppe/images/val --imgsz 416 --figure assignment.png \
     --stages stages.png --image path/to/construction-ppe/images/val/ultralytics-ppe-nov2026-100.jpg
