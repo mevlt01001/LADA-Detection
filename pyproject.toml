@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "everybox"
+dynamic = ["version"]
+description = "Label assignment for Ultralytics YOLO that gives every labeled object its training points"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
+authors = [{ name = "mevlt01001" }]
+keywords = ["yolo", "ultralytics", "object-detection", "label-assignment", "small-object-detection"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Image Recognition",
+]
+dependencies = ["ultralytics>=8.4.0"]
+
+[project.optional-dependencies]
+tools = ["pycocotools", "onnx", "onnxruntime"]  # tools/: mAP by object size, ONNX latency
+dev = ["pytest"]
+
+[project.urls]
+Homepage = "https://github.com/mevlt01001/EveryBox"
+Issues = "https://github.com/mevlt01001/EveryBox/issues"
+
+[tool.setuptools.dynamic]
+version = { attr = "everybox.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["everybox*"]
+
+[tool.setuptools.package-data]
+everybox = ["cfg/*.yaml"]
