@@ -1,10 +1,10 @@
 """
-Trains the same model with Ultralytics' TaskAlignedAssigner (TAL) and with LADA+ on the same data and seeds, then
+Trains the same model with Ultralytics' TaskAlignedAssigner (TAL) and with EveryBox on the same data and seeds, then
 prints mean ± std of the final validation metrics (best.pt) and the per-seed differences to TAL.
 
     python benchmark.py --data dataset.yaml --model yolo11n.pt --epochs 50 --seeds 0 1 2
     python benchmark.py --data dataset.yaml --devices 0 1        # one run per GPU at a time (e.g. Kaggle T4 x2)
-    python benchmark.py --data dataset.yaml --assigners lada+ --assigner-kwargs '{"reg_weight": 3}' --tag reg3
+    python benchmark.py --data dataset.yaml --assigners everybox --assigner-kwargs '{"reg_weight": 3}' --tag reg3
 
 Results are appended to <project>/results.jsonl, so an interrupted benchmark can be summarized with --summary.
 """
@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-ORDER = ["tal", "lada+"]
+ORDER = ["tal", "everybox"]
 METRICS = {"P": "metrics/precision(B)", "R": "metrics/recall(B)", "mAP50": "metrics/mAP50(B)",
            "mAP50-95": "metrics/mAP50-95(B)"}
 
@@ -29,10 +29,10 @@ def train_one(job):
     from ultralytics import YOLO
     from ultralytics.models.yolo.detect import DetectionTrainer
 
-    from modules.ultralytics_trainer import TRAINERS
+    from everybox.ultralytics_trainer import TRAINERS
 
     trainer = TRAINERS.get(job["assigner"], DetectionTrainer)
-    if job.get("assigner_kwargs"):  # a LADA+ variant
+    if job.get("assigner_kwargs"):  # an EveryBox variant
         trainer = type(trainer.__name__, (trainer,), {"assigner_kwargs": job["assigner_kwargs"]})
     t0 = time.time()
     metrics = YOLO(job["model"]).train(data=job["data"], epochs=job["epochs"], imgsz=job["imgsz"],
@@ -47,7 +47,7 @@ def train_one(job):
 
 
 def label(row):
-    """Assigner name, with the variant tag if any, e.g. "lada+/reg3"."""
+    """Assigner name, with the variant tag if any, e.g. "everybox/reg3"."""
     return row["assigner"] + (f"/{row['tag']}" if row.get("tag") else "")
 
 
@@ -89,11 +89,11 @@ def main():
     p.add_argument("--batch", type=int, default=16)
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--seeds", type=int, nargs="+", default=[0])
-    p.add_argument("--assigners", nargs="+", default=["tal", "lada+"], choices=ORDER)
+    p.add_argument("--assigners", nargs="+", default=["tal", "everybox"], choices=ORDER)
     p.add_argument("--devices", nargs="+", default=["0"], help="one concurrent run per device, e.g. 0 1 or cpu")
     p.add_argument("--project", default="runs/benchmark")
     p.add_argument("--extra", default="{}", help="extra YOLO.train arguments as JSON, e.g. '{\"plots\": false}'")
-    p.add_argument("--assigner-kwargs", default="{}", help="LADA+ arguments as JSON, e.g. '{\"reg_weight\": 3}'")
+    p.add_argument("--assigner-kwargs", default="{}", help="EveryBox arguments as JSON, e.g. '{\"reg_weight\": 3}'")
     p.add_argument("--tag", default="", help="name of the variant, added to run names and the summary")
     p.add_argument("--summary", action="store_true", help="only print the table of saved results")
     p.add_argument("--job", help=argparse.SUPPRESS)
@@ -111,7 +111,7 @@ def main():
     model_name = Path(a.model).stem
     variant = json.loads(a.assigner_kwargs)
     if variant and "tal" in a.assigners:
-        p.error("--assigner-kwargs applies to lada+ only")
+        p.error("--assigner-kwargs applies to everybox only")
     if variant and not a.tag:
         p.error("name the variant with --tag")
     tag = f"_{a.tag}" if a.tag else ""

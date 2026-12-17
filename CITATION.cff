@@ -1,0 +1,35 @@
+cff-version: 1.2.0
+message: "If you use EveryBox, please cite it as below, and cite LADA, on which it builds."
+title: "EveryBox: label assignment for Ultralytics YOLO that gives every labeled object its training points"
+type: software
+authors:
+  - alias: mevlt01001
+repository-code: "https://github.com/mevlt01001/EveryBox"
+license: AGPL-3.0-only
+version: 0.1.0
+keywords:
+  - object detection
+  - label assignment
+  - YOLO
+  - Ultralytics
+  - small object detection
+references:
+  - type: article
+    title: "The Lightweight Anchor Dynamic Assignment Algorithm for Object Detection"
+    authors:
+      - family-names: Han
+        given-names: Ping
+      - family-names: Zhuang
+        given-names: Xujun
+      - family-names: Zuo
+        given-names: Huahong
+      - family-names: Lou
+        given-names: Ping
+      - family-names: Chen
+        given-names: Xiao
+    journal: Sensors
+    volume: 23
+    issue: 14
+    start: 6306
+    year: 2023
+    doi: 10.3390/s23146306

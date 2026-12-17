@@ -1,0 +1,27 @@
+name: Share a result
+description: TAL vs EveryBox, or a single-grid model, on your data. Good and bad results are both useful.
+labels: [result]
+body:
+  - type: textarea
+    attributes:
+      label: Dataset
+      description: Name or domain, number of training and validation images, typical object size in pixels.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Setup
+      description: Model, epochs, image size, batch size, device, seeds, and any EveryBox options.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Results
+      description: The output of `python benchmark.py --summary`, or mAP50 / mAP50-95 of TAL and EveryBox.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Notes
+      description: Anything else, such as speed measurements or example images.

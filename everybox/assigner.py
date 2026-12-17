@@ -2,9 +2,9 @@ import torch
 from ultralytics.utils.metrics import bbox_iou
 
 
-class LADAPlusAssigner(torch.nn.Module):
+class EveryBoxAssigner(torch.nn.Module):
     """
-    LADA+ label assignment for Ultralytics detection models: a drop-in replacement of
+    EveryBox label assignment for Ultralytics detection models: a drop-in replacement of
     `ultralytics.utils.tal.TaskAlignedAssigner`, batched over images and objects. It decides which grid points
     (anchor points) learn each labeled object. Its cost and candidate selection come from LADA (Han et al., Sensors
     2023, https://doi.org/10.3390/s23146306).

@@ -18,3 +18,8 @@ datasets/
 __pycache__/
 .pytest_cache/
 .vscode/
+
+# packaging
+build/
+dist/
+*.egg-info/

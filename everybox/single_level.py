@@ -1,11 +1,11 @@
 """
 YOLO11 with a single detection grid (stride 16) instead of three (strides 8, 16 and 32).
 
-    from modules.single_level import single_level_model
-    from modules.ultralytics_trainer import LADADetectionTrainer
+    from everybox.single_level import single_level_model
+    from everybox.ultralytics_trainer import EveryBoxTrainer
 
     model = single_level_model("yolo11n.pt")           # COCO-pretrained, saved as yolo11n-p4.pt
-    model.train(data="dataset.yaml", imgsz=640, trainer=LADADetectionTrainer)
+    model.train(data="dataset.yaml", imgsz=640, trainer=EveryBoxTrainer)
 
 The model keeps the COCO weights of every layer it shares with YOLO11, and its head starts from the stride 16 branch
 of the original head. Its box regression uses signed distances (DFL bins -1 .. 14 strides by default), so a grid point
@@ -16,9 +16,9 @@ import datetime
 from pathlib import Path
 
 import torch
-import yaml
 from ultralytics import YOLO, __version__
 from ultralytics.nn.tasks import DetectionModel
+from ultralytics.utils import YAML
 
 CFG = Path(__file__).parent / "cfg"
 
@@ -46,7 +46,7 @@ def single_level_model(weights="yolo11n.pt", out=None, fuse_p5: bool = False, df
     """
     source = weights if isinstance(weights, YOLO) else YOLO(weights)
     old = source.model.float()
-    cfg = yaml.safe_load((CFG / ("yolo11-p4f.yaml" if fuse_p5 else "yolo11-p4.yaml")).read_text())
+    cfg = YAML.load(CFG / ("yolo11-p4f.yaml" if fuse_p5 else "yolo11-p4.yaml"))
     cfg["scale"], cfg["nc"] = old.yaml.get("scale", "n"), old.yaml["nc"]  # same size and classes as the source
     new = DetectionModel(cfg, verbose=False)
     keep = len(cfg["backbone"]) + (12 if fuse_p5 else 9)  # leading layers that are the same as in YOLO11
