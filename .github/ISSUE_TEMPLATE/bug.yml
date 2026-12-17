@@ -1,0 +1,21 @@
+name: Bug report
+description: Something does not work.
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened
+      description: What you ran (code or command) and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Error
+      description: The full error message and traceback.
+      render: text
+  - type: input
+    attributes:
+      label: Versions
+      description: EveryBox, Ultralytics, PyTorch and Python versions; CPU or GPU.
+    validations:
+      required: true
