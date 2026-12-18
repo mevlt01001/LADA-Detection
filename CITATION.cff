@@ -6,7 +6,6 @@ authors:
   - alias: mevlt01001
 repository-code: "https://github.com/mevlt01001/EveryBox"
 license: AGPL-3.0-only
-version: 0.1.0
 keywords:
   - object detection
   - label assignment
