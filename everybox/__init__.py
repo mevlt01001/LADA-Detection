@@ -1,4 +1,9 @@
-__version__ = "0.1.0"
+from importlib import metadata
+
+try:
+    __version__ = metadata.version("everybox")  # set from the release tag when the package is built
+except metadata.PackageNotFoundError:  # a source checkout that is not installed
+    __version__ = "0.0.0"
 
 from .assigner import EveryBoxAssigner
 from .single_level import single_level_model

@@ -1,21 +1,73 @@
-# Publishes to PyPI when a GitHub release is published (PyPI Trusted Publishing, no token).
+# Releases a new version: pick the kind of change, the workflow works out the number.
+#   patch: bug fixes (0.2.0 -> 0.2.1)   minor: new features (0.2.1 -> 0.3.0)   major: breaking changes (0.3.0 -> 1.0.0)
+# It tags main with the new version, builds the package (the version comes from the tag), publishes it to PyPI with
+# Trusted Publishing (no token) and creates the GitHub release with notes generated from the merged pull requests.
+# Run it from Actions > publish > Run workflow, or: gh workflow run publish.yml -f bump=minor
 name: publish
 
 on:
-  release:
-    types: [published]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Kind of change since the last release"
+        required: true
+        type: choice
+        options: [patch, minor, major]
+
+concurrency: publish
 
 jobs:
-  pypi:
+  release:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
-      id-token: write
+      contents: write  # push the tag, create the release
+      id-token: write  # PyPI Trusted Publishing
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0  # all tags
+
+      - name: Work out the version
+        id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          last=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)
+          last=${last:-v0.0.0}
+          if [ "$(git rev-list -n 1 "$last" 2>/dev/null)" = "$(git rev-parse HEAD)" ]; then
+            echo "::error::main has not changed since $last"
+            exit 1
+          fi
+          IFS=. read -r major minor patch <<< "${last#v}"
+          case "$BUMP" in
+            major) major=$((major + 1)); minor=0; patch=0 ;;
+            minor) minor=$((minor + 1)); patch=0 ;;
+            patch) patch=$((patch + 1)) ;;
+          esac
+          echo "tag=v$major.$minor.$patch" >> "$GITHUB_OUTPUT"
+          echo "version=$major.$minor.$patch" >> "$GITHUB_OUTPUT"
+          echo "### $last -> v$major.$minor.$patch ($BUMP)" >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: pip install build
-      - run: python -m build
+
+      - name: Build
+        run: |
+          git tag "${{ steps.version.outputs.tag }}"
+          pip install build
+          python -m build
+          ls dist
+          test -f "dist/everybox-${{ steps.version.outputs.version }}.tar.gz"
+
       - uses: pypa/gh-action-pypi-publish@release/v1
+
+      - name: Tag and release on GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          git push origin "$TAG"
+          gh release create "$TAG" dist/* --title "$TAG" --generate-notes --verify-tag

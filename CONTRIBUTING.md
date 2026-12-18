@@ -31,3 +31,19 @@ pytest tests
 Keep a pull request to one change, and add a test when you change behavior. A change to the assigner or the trainer
 needs a before/after `benchmark.py` result on the same seeds; put its `results.jsonl` under `results/`. Open items are
 on the [roadmap](https://github.com/mevlt01001/EveryBox/milestones); issues marked `help wanted` are a good start.
+
+The title of a merged pull request becomes a line of the next release notes, so make it say what changed.
+
+## Releases
+
+Releases are made by the maintainers. Nobody types a version number: in **Actions > publish > Run workflow**, pick
+the kind of change since the last release, and the workflow does the rest.
+
+| Choice | When | Example |
+|---|---|---|
+| `patch` | bug fixes only | 0.2.0 → 0.2.1 |
+| `minor` | new features that keep existing code working | 0.2.1 → 0.3.0 |
+| `major` | changes that can break existing code | 0.3.0 → 1.0.0 |
+
+The workflow tags `main` with the new version, builds the package (its version comes from the tag), publishes it to
+PyPI and creates the GitHub release with notes from the merged pull requests.

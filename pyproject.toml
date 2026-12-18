@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=77"]
+requires = ["setuptools>=77", "setuptools-scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -28,11 +28,12 @@ dev = ["pytest"]
 Homepage = "https://github.com/mevlt01001/EveryBox"
 Issues = "https://github.com/mevlt01001/EveryBox/issues"
 
-[tool.setuptools.dynamic]
-version = { attr = "everybox.__version__" }
-
 [tool.setuptools.packages.find]
 include = ["everybox*"]
 
 [tool.setuptools.package-data]
 everybox = ["cfg/*.yaml"]
+
+# The version comes from the latest vX.Y.Z git tag, which the publish workflow creates.
+[tool.setuptools_scm]
+fallback_version = "0.0.0"
