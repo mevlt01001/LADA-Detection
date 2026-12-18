@@ -85,26 +85,54 @@ one-to-many head only: the one-to-one head must give each object exactly one poi
 In Ultralytics 8.4.231, used here, YOLO26 validates and predicts with the one-to-many head and NMS by default
 (`nms=None`); `nms=False` selects the NMS-free one-to-one head. Both are reported.
 
-YOLO26n on Construction-PPE, same setup as above, 3 seeds:
+YOLO26n on Construction-PPE, same setup as above, at 416 and 352 px, 3 seeds each:
 
-| Head | Assigner | mAP50 | mAP50-95 |
+| Input | Head | TAL | EveryBox |
 |---|---|---|---|
-| With NMS (default) | TAL (Ultralytics default) | 0.651 ± 0.003 | 0.437 ± 0.001 |
-| With NMS (default) | **EveryBox** | **0.657** ± 0.001 | **0.438** ± 0.001 |
-| NMS-free (`nms=False`) | TAL (Ultralytics default) | 0.640 ± 0.006 | 0.423 ± 0.003 |
-| NMS-free (`nms=False`) | **EveryBox** | **0.646** ± 0.002 | **0.424** ± 0.002 |
+| 416 px | with NMS (default) | 0.651 / 0.437 | **0.657** / **0.438** |
+| 416 px | NMS-free (`nms=False`) | 0.640 / 0.423 | **0.646** / **0.424** |
+| 352 px | with NMS (default) | 0.603 / 0.389 | **0.612** / **0.391** |
+| 352 px | NMS-free (`nms=False`) | 0.589 / **0.378** | **0.597** / **0.378** |
+
+*mAP50 / mAP50-95, mean over 3 seeds.*
 
 Paired by seed, EveryBox minus TAL in percentage points (seeds 0, 1, 2):
 
-| Head | mAP50 | mAP50-95 |
-|---|---|---|
-| With NMS | +1.06, +0.53, +0.34 | +0.10, +0.08, +0.08 |
-| NMS-free | +0.63, +1.45, −0.28 | −0.24, +0.56, −0.12 |
+| Input | Head | mAP50 | mAP50-95 |
+|---|---|---|---|
+| 416 px | with NMS | +1.06, +0.53, +0.34 | +0.10, +0.08, +0.08 |
+| 416 px | NMS-free | +0.63, +1.45, −0.28 | −0.24, +0.56, −0.12 |
+| 352 px | with NMS | +1.29, +1.05, +0.33 | +0.14, +0.57, −0.16 |
+| 352 px | NMS-free | +1.76, +0.75, −0.24 | +0.28, +0.33, −0.63 |
 
-- **With NMS:** EveryBox is higher in all 3 seeds, by 0.6 points of mAP50 on average, about half its gain on YOLO11n.
-- **NMS-free:** 0.6 points higher on average, but in 2 of 3 seeds, and mAP50-95 is the same: no clear gain yet.
+- **With NMS:** EveryBox is higher in all 6 runs, by 0.6 points of mAP50 at 416 px and 0.9 at 352 px, where objects
+  are smaller. That is less than its gain on YOLO11n (1.1 points). mAP50-95 is the same.
+- **NMS-free:** 0.6 to 0.8 points higher on average, but in 4 of 6 runs, and mAP50-95 is the same: no clear gain yet.
+  EveryBox does not train this head's assignment; it only changes the shared features.
 - The NMS-free values come from validating `best.pt` again with `nms=False` (batch 16); the others, as in every other
   table, from the validation at the end of training.
+
+**YOLO26n against the single-grid YOLO11n.** Time: ONNX Runtime, batch 1, forward pass, on a 4-core Xeon 2.3 GHz,
+all models in one session; median per session, mean of 3 sessions. This is a different machine from the one in
+[single-level.md](single-level.md), so compare rows within this table.
+
+| Model | Input | mAP50 / mAP50-95 | 1 thread | 4 threads |
+|---|---|---|---|---|
+| **YOLO26n, EveryBox** | 352 px | 0.612 / 0.391 | **17.5 ms** | **9.8 ms** |
+| YOLO11n, 1 grid, EveryBox | 416 px | **0.631** / 0.399 | 20.8 ms | 10.9 ms |
+| YOLO11n, 3 grids, TAL | 352 px | 0.630 / **0.413** | 21.8 ms | 12.6 ms |
+| **YOLO26n, EveryBox** | 416 px | 0.657 / **0.438** | **24.6 ms** | **13.1 ms** |
+| YOLO11n, 1 grid, EveryBox | 480 px | **0.661** / 0.423 | 29.0 ms | 13.4 ms |
+| YOLO11n, 3 grids, TAL | 384 px | 0.652 / **0.439** | 25.8 ms | 14.4 ms |
+
+- **At about 13 ms (4 threads):** YOLO26n at 416 px has the same mAP50 as the single grid at 480 px and 1.5 points
+  more mAP50-95, and is faster than the 3-grid YOLO11n at 384 px with a higher mAP50.
+- **At about 10 ms:** YOLO26n at 352 px is 10 % faster than the single grid at 416 px and 1.9 points lower in mAP50.
+- **On one thread** YOLO26n gains more: at 416 px it is faster than the YOLO11n models of similar mAP50 (24.6 ms
+  against 25.8 and 29.0 ms), and at 352 px it is 16 % faster than the single grid at 416 px (17.5 against 20.8 ms).
+- Times are the forward pass; NMS at confidence 0.25 adds about 1 ms to each model. YOLO26n's mAP is for its default
+  head, with NMS. Its NMS-free head needs no NMS and takes about the same time in total (10.4 and 13.4 ms on 4
+  threads), but its mAP50 is 1.1 to 1.5 points lower.
 
 ## Objects left without a positive
 
