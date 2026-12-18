@@ -114,6 +114,10 @@ and [`results/single-level-african-wildlife`](../results/single-level-african-wi
 Not worth it on one CPU thread, or when tight boxes (mAP50-95) matter, above all on large objects. Not measured on a
 GPU.
 
+**If you can use YOLO26,** start there: YOLO26n trained with EveryBox reaches the same mAP50 as the single grid in
+about the same 4-thread time, with tighter boxes, and is faster on one thread
+([comparison](experiments.md#yolo26)). The single grid is for YOLO11 and for designs that need one output grid.
+
 ## How it works
 
 **Why one grid is hard.** Each grid point predicts a box as four distances from itself to the box sides. A point can

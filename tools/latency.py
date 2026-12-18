@@ -5,6 +5,9 @@ processes affects them alike. NMS (Ultralytics `non_max_suppression`, IoU 0.7, a
 outputs for real validation images, at the deployment threshold (conf 0.25) and the validation one (conf 0.001).
 
     python tools/latency.py --models 3lvl.pt:416 p4.pt:416 p4.pt:480 --images path/to/images/val
+
+Add `:e2e` to time a YOLO26 model with its NMS-free head (`yolo26n.pt:416:e2e`); its outputs are then only filtered
+by confidence instead of NMS.
 """
 import argparse
 import statistics
@@ -30,7 +33,7 @@ def load(images, imgsz, n):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--models", nargs="+", required=True, help="weights:imgsz")
+    ap.add_argument("--models", nargs="+", required=True, help="weights:imgsz or weights:imgsz:e2e")
     ap.add_argument("--images", required=True)
     ap.add_argument("--threads", type=int, nargs="+", default=[1, 4])
     ap.add_argument("--rounds", type=int, default=6)
@@ -39,14 +42,15 @@ def main():
 
     entries = []
     for spec in a.models:
-        w, sz = spec.rsplit(":", 1)
-        sz = int(sz)
+        w, sz, *mode = spec.split(":")
+        sz, e2e = int(sz), mode == ["e2e"]
         y = YOLO(w)
-        onnx = y.export(format="onnx", imgsz=sz, simplify=True, verbose=False)
+        onnx = y.export(format="onnx", imgsz=sz, simplify=True, verbose=False, **({"nms": False} if e2e else {}))
         label = Path(w).parent.parent.name if Path(w).stem in ("best", "last") else Path(w).stem  # run name
-        stem = Path(onnx).with_name(f"{label}_{sz}.onnx")
+        label += " e2e" if e2e else ""
+        stem = Path(onnx).with_name(f"{label.replace(' ', '_')}_{sz}.onnx")
         Path(onnx).rename(stem)
-        entries.append({"name": f"{label} @{sz}", "onnx": str(stem), "imgsz": sz,
+        entries.append({"name": f"{label} @{sz}", "onnx": str(stem), "imgsz": sz, "e2e": e2e,
                         "outputs": None, "times": {t: [] for t in a.threads}})
 
     for t in a.threads:
@@ -78,7 +82,8 @@ def main():
             for r in raw:
                 for _ in range(5):
                     t0 = time.perf_counter()
-                    out = non_max_suppression(r, conf_thres=conf, iou_thres=0.7, max_det=300)
+                    out = non_max_suppression(r, conf_thres=conf, iou_thres=0.7, max_det=300,
+                                              **({"end2end": True} if e["e2e"] else {}))
                     ts.append(1000 * (time.perf_counter() - t0))
                 kept.append(len(out[0]))
             e[f"nms{conf}"] = (statistics.median(ts), statistics.mean(kept))

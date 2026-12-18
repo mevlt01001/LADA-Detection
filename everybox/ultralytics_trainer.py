@@ -82,21 +82,49 @@ def match_dfl(criterion, model, verbose: bool = False):
     return criterion
 
 
+def detection_losses(criterion):
+    """
+    The `v8DetectionLoss` parts of a criterion and the ones whose assigner EveryBox replaces, as two lists. A detection
+    loss is both. An end-to-end loss (YOLO26, YOLOv10) has two branches: EveryBox replaces the assigner of the
+    one-to-many branch; the one-to-one branch keeps TAL, which gives each object one point, as NMS-free inference needs.
+    """
+    if isinstance(criterion, v8DetectionLoss):
+        return [criterion], [criterion]
+    o2m, o2o = getattr(criterion, "one2many", None), getattr(criterion, "one2one", None)
+    if isinstance(o2m, v8DetectionLoss) and isinstance(o2o, v8DetectionLoss):
+        return [o2m, o2o], [o2m]
+    return [], []
+
+
+def uses_everybox(criterion) -> bool:
+    replaced = detection_losses(criterion)[1]
+    return bool(replaced) and all(isinstance(c.assigner, EveryBoxAssigner) for c in replaced)
+
+
 def apply_assigner(model, verbose: bool = True, **kwargs):
     """
-    Replaces the TaskAlignedAssigner of an Ultralytics detection model's loss with EveryBox; keyword arguments go to
-    `EveryBoxAssigner`. Returns the new criterion. Train through `trainer=EveryBoxTrainer`.
+    Replaces the TaskAlignedAssigner of an Ultralytics detection model's loss with EveryBox (for an end-to-end model,
+    in its one-to-many branch); keyword arguments go to `EveryBoxAssigner`. Returns the new criterion. Train through
+    `trainer=EveryBoxTrainer`.
     """
     model = unwrap_model(model)
+    old = getattr(model, "criterion", None)
     criterion = model.init_criterion()
-    if not isinstance(criterion, v8DetectionLoss):
+    parts, replaced = detection_losses(criterion)
+    if not replaced:
         raise NotImplementedError(f"EveryBox supports v8DetectionLoss based models only, "
                                   f"got {type(criterion).__name__}.")
-    match_dfl(criterion, model, verbose)
-    criterion.assigner = EveryBoxAssigner(strides=criterion.stride.tolist(), nc=criterion.nc, **kwargs)
+    for c in parts:
+        match_dfl(c, model, verbose)
+    for c in replaced:
+        c.assigner = EveryBoxAssigner(strides=c.stride.tolist(), nc=c.nc, **kwargs)
+    for k in ("updates", "o2m", "o2o"):  # the schedule of an end-to-end loss, kept on resume
+        if hasattr(old, k) and hasattr(criterion, k):
+            setattr(criterion, k, getattr(old, k))
     model.criterion = criterion
     if verbose:
-        LOGGER.info(f"EveryBox enabled ({criterion.assigner.extra_repr()})")
+        where = " in the one-to-many branch" if replaced[0] is not criterion else ""
+        LOGGER.info(f"EveryBox enabled{where} ({replaced[0].assigner.extra_repr()})")
     return criterion
 
 
@@ -104,8 +132,7 @@ def _attach(trainer, verbose: bool = True, **kwargs):
     """Puts EveryBox on the trained model and on its EMA copy, which computes the validation losses."""
     ema = getattr(getattr(trainer, "ema", None), "ema", None)
     for i, m in enumerate((trainer.model, ema)):
-        if m is not None and not isinstance(getattr(getattr(unwrap_model(m), "criterion", None), "assigner", None),
-                                            EveryBoxAssigner):
+        if m is not None and not uses_everybox(getattr(unwrap_model(m), "criterion", None)):
             apply_assigner(m, verbose=verbose and i == 0, **kwargs)
 
 
