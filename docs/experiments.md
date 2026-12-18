@@ -6,6 +6,7 @@ option, and the commands to reproduce them. The single-grid models are covered i
 - [Setup](#setup)
 - [Construction-PPE](#construction-ppe)
 - [African Wildlife](#african-wildlife)
+- [YOLO26](#yolo26)
 - [Objects left without a positive](#objects-left-without-a-positive)
 - [Cost](#cost)
 - [Option `reg_weight`](#option-reg_weight)
@@ -17,7 +18,7 @@ option, and the commands to reproduce them. The single-grid models are covered i
 | Item | Value |
 |---|---|
 | Datasets | [Construction-PPE](https://docs.ultralytics.com/datasets/detect/construction-ppe): 800 training and 200 validation images, 12 classes, 2961 validation objects. [African Wildlife](https://docs.ultralytics.com/datasets/detect/african-wildlife): 1027 training and 220 validation images, 4 classes, 388 validation objects |
-| Models | YOLO11n and YOLOv8n, from COCO-pretrained weights |
+| Models | YOLO11n, YOLOv8n and YOLO26n, from COCO-pretrained weights |
 | Training | 30 epochs, input 416 × 416, batch 16, Ultralytics defaults otherwise, `deterministic=True` |
 | Hardware | CPU (4 cores) |
 | Reported values | validation metrics of `best.pt` at the end of training; mean ± standard deviation over seeds |
@@ -73,6 +74,37 @@ YOLO11n:
   differs is the cost that ranks the candidates.
 - **`reg_weight=3`:** doubling the weight of the box (GIoU) term in that cost brings EveryBox level with TAL, and above
   default EveryBox in 3 of 4 seeds in both metrics.
+
+## YOLO26
+
+YOLO26 trains two heads on the same features. The one-to-many head is assigned by TAL with 10 points per object. The
+one-to-one head is assigned by TAL with one point per object, which is what lets YOLO26 run without NMS; Ultralytics
+moves the loss weight from the first head to the second during training. EveryBox replaces the assigner of the
+one-to-many head only: the one-to-one head must give each object exactly one point, so it keeps TAL.
+
+In Ultralytics 8.4.231, used here, YOLO26 validates and predicts with the one-to-many head and NMS by default
+(`nms=None`); `nms=False` selects the NMS-free one-to-one head. Both are reported.
+
+YOLO26n on Construction-PPE, same setup as above, 3 seeds:
+
+| Head | Assigner | mAP50 | mAP50-95 |
+|---|---|---|---|
+| With NMS (default) | TAL (Ultralytics default) | 0.651 ± 0.003 | 0.437 ± 0.001 |
+| With NMS (default) | **EveryBox** | **0.657** ± 0.001 | **0.438** ± 0.001 |
+| NMS-free (`nms=False`) | TAL (Ultralytics default) | 0.640 ± 0.006 | 0.423 ± 0.003 |
+| NMS-free (`nms=False`) | **EveryBox** | **0.646** ± 0.002 | **0.424** ± 0.002 |
+
+Paired by seed, EveryBox minus TAL in percentage points (seeds 0, 1, 2):
+
+| Head | mAP50 | mAP50-95 |
+|---|---|---|
+| With NMS | +1.06, +0.53, +0.34 | +0.10, +0.08, +0.08 |
+| NMS-free | +0.63, +1.45, −0.28 | −0.24, +0.56, −0.12 |
+
+- **With NMS:** EveryBox is higher in all 3 seeds, by 0.6 points of mAP50 on average, about half its gain on YOLO11n.
+- **NMS-free:** 0.6 points higher on average, but in 2 of 3 seeds, and mAP50-95 is the same: no clear gain yet.
+- The NMS-free values come from validating `best.pt` again with `nms=False` (batch 16); the others, as in every other
+  table, from the validation at the end of training.
 
 ## Objects left without a positive
 
