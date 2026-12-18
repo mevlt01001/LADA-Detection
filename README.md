@@ -70,7 +70,7 @@ CPU; multi-GPU training is not supported yet.
 
 ## Results
 
-YOLO11n and YOLOv8n from COCO weights, 30 epochs at 416 × 416 on CPU. Validation mAP50 / mAP50-95 of `best.pt`, mean
+YOLO11n, YOLOv8n and YOLO26n from COCO weights, 30 epochs at 416 × 416 on CPU. Validation mAP50 / mAP50-95 of `best.pt`, mean
 over 2 to 4 training runs.
 
 **EveryBox against the Ultralytics default (TAL)**
@@ -79,6 +79,7 @@ over 2 to 4 training runs.
 |---|---|---|---|
 | [Construction-PPE](https://docs.ultralytics.com/datasets/detect/construction-ppe), many small objects | YOLO11n | 0.669 / 0.456 | **0.680** / 0.456 |
 | Construction-PPE | YOLOv8n | 0.671 / 0.454 | **0.683** / **0.455** |
+| Construction-PPE | YOLO26n | 0.651 / 0.437 | **0.657** / **0.438** |
 | [African Wildlife](https://docs.ultralytics.com/datasets/detect/african-wildlife), large objects | YOLO11n | **0.944** / **0.771** | 0.934 / 0.765 (`reg_weight=3`: 0.942 / **0.771**) |
 
 EveryBox finds more of the small objects; it does not draw tighter boxes (mAP50-95 is the same). On large objects use
@@ -158,13 +159,12 @@ model.train(data="dataset.yaml", trainer=MyTrainer)
 grid (+16% compute, tighter boxes on large objects); `dfl_offset` is how far outside a box, in grid steps, a point may
 still predict it. `TALTrainer` trains with TAL; use it, not the plain Ultralytics trainer, for a single-grid model.
 
-**Supported models.** EveryBox: detection models that use Ultralytics' `v8DetectionLoss`. Trained and tested: YOLOv8
-and YOLO11; same loss, not tested: YOLOv3u, YOLOv5u, YOLOv6, YOLOv9 and YOLO12. Single grid: YOLO11 detection models
-(n to x).
+**Supported models.** EveryBox: Ultralytics detection models. Trained and tested: YOLOv8, YOLO11 and YOLO26. In
+YOLO26, EveryBox trains the one-to-many head; the NMS-free one-to-one head keeps TAL. Same losses, not trained here:
+YOLOv3u, YOLOv5u, YOLOv6, YOLOv9, YOLOv10 and YOLO12. Single grid: YOLO11 detection models (n to x).
 
-**Not supported yet:** YOLO26 and YOLOv10 (end-to-end loss; YOLO26 is next on the
-[roadmap](https://github.com/mevlt01001/EveryBox/milestones)), multi-GPU (DDP) training, RT-DETR, segmentation, pose
-and OBB.
+**Not supported yet:** multi-GPU (DDP) training, RT-DETR, segmentation, pose and OBB (see the
+[roadmap](https://github.com/mevlt01001/EveryBox/milestones)).
 
 ## Reproducing
 
